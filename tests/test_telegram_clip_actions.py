@@ -243,7 +243,17 @@ async def test_trim_delivered_video_without_cache(flow, monkeypatch, local, lang
     assert ("Какой фрагмент" if local else "Which part") in prompt
     context.bot.get_file.assert_not_awaited()
     reply.message.text = "0:12–0:25"
-    await bot.handle_message(reply, context)
+    notice_sent = asyncio.Event()
+
+    async def report_preparation(**kwargs):
+        notice_sent.set()
+
+    context.bot.send_message.side_effect = report_preparation
+    async with bot._clip_job_semaphore:
+        await bot.handle_message(reply, context)
+        await asyncio.wait_for(notice_sent.wait(), timeout=2)
+        context.bot.get_file.assert_not_awaited()
+        context.bot.send_video.assert_not_awaited()
     await context.application.tasks[0]
     context.bot.send_video.assert_awaited_once()
     assert (

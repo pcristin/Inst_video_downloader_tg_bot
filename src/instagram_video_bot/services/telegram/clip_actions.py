@@ -300,20 +300,21 @@ async def _deliver_clip(
     bot, context, chat_id, message_id, request_id, source, file_id, url, interval, ru
 ):
     try:
+        if source is None or not source.is_file() or bot._clip_job_semaphore.locked():
+            await context.bot.send_message(
+                chat_id=chat_id,
+                reply_to_message_id=message_id,
+                text=(
+                    "Готовлю видео для обрезки…"
+                    if ru
+                    else "Preparing the video for trimming…"
+                ),
+            )
         async with bot._clip_job_semaphore:
             with tempfile.TemporaryDirectory(
                 prefix="bot-clip-", dir=settings.TEMP_DIR
             ) as directory:
                 if source is None or not source.is_file():
-                    await context.bot.send_message(
-                        chat_id=chat_id,
-                        reply_to_message_id=message_id,
-                        text=(
-                            "Готовлю видео для обрезки…"
-                            if ru
-                            else "Preparing the video for trimming…"
-                        ),
-                    )
                     source = await _recover_source(
                         context.bot, file_id, url, Path(directory) / "source"
                     )
