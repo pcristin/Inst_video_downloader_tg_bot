@@ -65,8 +65,8 @@ class ChaosText:
             )
             return (
                 "Send me a link - I will download the media to this chat.\n\n"
-                "Tap ✂️ Clip on a cached video and reply with a range like 0:12–0:25. "
-                "Tap Full caption to read a shortened caption in full.\n\n"
+                "Tap ✂️ Trim video on a video and reply with a range like 0:12–0:25. "
+                "For shortened captions, tap Read full caption.\n\n"
                 "Supported:\n"
                 "- Instagram posts, reels, stories\n"
                 "- Twitter/X status links\n"
@@ -86,8 +86,8 @@ class ChaosText:
         )
         return (
             "Пришли ссылку - я скачаю медиа в этот чат.\n\n"
-            "Нажми ✂️ Клип под сохранённым видео и ответь на запрос, например 0:12–0:25. "
-            "Если подпись сокращена, её можно открыть целиком.\n\n"
+            "Нажми «✂️ Обрезать видео» и укажи интервал, например 0:12–0:25. "
+            "Если подпись сокращена, нажми «Читать полностью».\n\n"
             "Поддерживаю:\n"
             "- Instagram posts, reels, stories\n"
             "- Twitter/X status links\n"

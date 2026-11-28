@@ -52,7 +52,7 @@ class FullCaptions:
             chat_id, user_id, text, monotonic() + self.ttl_seconds
         )
         return InlineKeyboardButton(
-            "Полная подпись" if language_code == "ru" else "Full caption",
+            "Читать полностью" if language_code == "ru" else "Read full caption",
             callback_data=f"caption:{token}",
         )
 
@@ -137,9 +137,9 @@ async def full_caption_callback(
             await context.bot.send_message(
                 chat_id=caption.chat_id,
                 text=(
-                    "Не удалось отправить всю подпись. Нажмите «Полная подпись» ещё раз."
+                    "Не удалось отправить всю подпись. Нажмите «Читать полностью» ещё раз."
                     if russian
-                    else "Could not send the entire caption. Tap Full caption to try again."
+                    else "Could not send the entire caption. Tap Read full caption to try again."
                 ),
                 reply_to_message_id=query.message.message_id,
             )

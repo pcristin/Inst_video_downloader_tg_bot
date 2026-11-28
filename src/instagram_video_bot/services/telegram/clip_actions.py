@@ -9,6 +9,7 @@ import re
 import tempfile
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -21,10 +22,11 @@ from ...config.settings import settings
 from ..chaos_text import ChaosText
 from ..clip_conversion import MAX_CLIP_SECONDS, convert_video_clip
 from ..download_models import VideoDownloadError
-from ..request_parser import RequestParser
 from ..media_metadata import probe_video_metadata
+from ..request_parser import RequestParser
 from ..telegram_media_files import effective_upload_limit_bytes, media_input
 from ..telegram_media_retry import is_ambiguous_telegram_delivery_error
+from ..video_downloader import VideoDownloader
 
 if TYPE_CHECKING:
     from ..telegram_bot import TelegramBot
@@ -41,6 +43,7 @@ class ClipPrompt:
     request_id: str
     duration: float
     expires: float
+    file_id: str | None
 
 
 def parse_clip_range(text: str) -> tuple[int, int] | None:
@@ -103,12 +106,17 @@ async def clip_callback(
         await query.answer(text, show_alert=True)
         return
     item = _cached_video(bot, row)
-    if item is None:
+    video = getattr(query.message, "video", None)
+    if item is None and video is None:
         await query.answer(_expired(ru), show_alert=True)
         return
     await query.answer()
-    duration = item.get("duration")
-    if not _valid_duration(duration):
+    duration = item.get("duration") if item else None
+    if not _valid_duration(duration) and video:
+        duration = video.duration
+        if isinstance(duration, timedelta):
+            duration = duration.total_seconds()
+    if not _valid_duration(duration) and item:
         async with bot._audio_conversion_semaphore:
             metadata = await asyncio.to_thread(
                 probe_video_metadata, Path(item["file_path"])
@@ -124,11 +132,18 @@ async def clip_callback(
             chat_id=chat.id, text=text, reply_to_message_id=query.message.message_id
         )
         return
-    text = (
-        "Ответьте временем начала и конца, например 0:05–0:15. Максимум 60 секунд."
-        if ru
-        else "Reply with the start and end times, for example 0:05–0:15. Maximum 60 seconds."
-    )
+    if duration < 1:
+        await context.bot.send_message(
+            chat_id=chat.id,
+            reply_to_message_id=query.message.message_id,
+            text=(
+                "Видео короче одной секунды."
+                if ru
+                else "This video is under one second long."
+            ),
+        )
+        return
+    text = _range_prompt(duration, ru)
     if getattr(chat, "type", None) in {"group", "supergroup"}:
         mention = mention_html(query.from_user.id, query.from_user.first_name)
         text = f"{mention}, {text}"
@@ -139,8 +154,26 @@ async def clip_callback(
         query.from_user.id,
         query.message.message_id,
         text,
-        ClipPrompt(request_id, duration, time.monotonic() + PROMPT_TTL_SECONDS),
+        ClipPrompt(
+            request_id,
+            duration,
+            time.monotonic() + PROMPT_TTL_SECONDS,
+            video.file_id if video else None,
+        ),
     )
+
+
+def _range_prompt(duration: float, ru: bool) -> str:
+    def stamp(seconds: int) -> str:
+        return f"{seconds // 60}:{seconds % 60:02d}"
+
+    length = int(duration)
+    start, end = (12, 25) if length >= 25 else (0, min(length, 10))
+    example = f"{stamp(start)}–{stamp(end)}"
+    maximum = stamp(min(MAX_CLIP_SECONDS, length))
+    if ru:
+        return f"Какой фрагмент оставить? Ответьте, например, {example}. Длина видео — {stamp(length)}, максимум для фрагмента — {maximum}."
+    return f"Which part should I keep? Reply with a range like {example}. Video length: {stamp(length)}. Maximum clip length: {maximum}."
 
 
 def _valid_duration(duration: object) -> bool:
@@ -189,26 +222,20 @@ async def handle_clip_reply(
     language = bot._language_for_update(update)
     ru = language == "ru"
     row = bot.state_store.get_request_for_action(prompt.request_id)
-    item = None
     if (
-        row
-        and row["status"] == "completed"
-        and row["chat_id"] == chat_id
-        and row["user_id"] == user_id
+        prompt.expires <= time.monotonic()
+        or not row
+        or row["status"] != "completed"
+        or row["chat_id"] != chat_id
+        or row["user_id"] != user_id
     ):
-        item = _cached_video(bot, row)
-    if prompt.expires <= time.monotonic() or item is None:
         await context.bot.send_message(
             chat_id=chat_id, text=_expired(ru), reply_to_message_id=msg.message_id
         )
         return True
     interval = parse_clip_range(msg.text)
     if interval is None or interval[1] > prompt.duration:
-        text = (
-            f"Укажите интервал в пределах видео ({prompt.duration:g} с), например 0:05–0:15. Максимум 60 секунд."
-            if ru
-            else f"Reply with a range within the video ({prompt.duration:g} s), for example 0:05–0:15. Maximum 60 seconds."
-        )
+        text = _range_prompt(prompt.duration, ru)
         await _send_prompt(bot, context, chat_id, user_id, msg.message_id, text, prompt)
         return True
     if prompt.request_id in bot._active_clip_requests:
@@ -216,6 +243,14 @@ async def handle_clip_reply(
     else:
         limit = bot._consume_user_rate_limit(user_id, source="clip")
         if limit["allowed"]:
+            item = _cached_video(bot, row)
+            if item is None and prompt.file_id is None:
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    reply_to_message_id=msg.message_id,
+                    text=_expired(ru),
+                )
+                return True
             bot._active_clip_requests.add(prompt.request_id)
             context.application.create_task(
                 _deliver_clip(
@@ -224,7 +259,9 @@ async def handle_clip_reply(
                     chat_id,
                     msg.message_id,
                     prompt.request_id,
-                    Path(item["file_path"]),
+                    Path(item["file_path"]) if item else None,
+                    prompt.file_id,
+                    row["job_normalized_url"],
                     interval,
                     ru,
                 )
@@ -237,14 +274,49 @@ async def handle_clip_reply(
     return True
 
 
+async def _recover_source(
+    telegram, file_id: str | None, url: str, directory: Path
+) -> Path:
+    directory.mkdir()
+    # The Local Bot API keeps downloaded files in its own private container.
+    if file_id and not settings.TELEGRAM_LOCAL_MODE:
+        try:
+            remote = await telegram.get_file(file_id)
+            return await remote.download_to_drive(directory / "original.mp4")
+        except TelegramError:
+            logger.info(
+                "Telegram source unavailable; fetching the original provider link"
+            )
+    recovered = await VideoDownloader().download_video(url, directory)
+    if (
+        len(recovered.media_items) != 1
+        or recovered.media_items[0].media_type != "video"
+    ):
+        raise VideoDownloadError("The original link no longer contains a single video")
+    return recovered.media_items[0].file_path
+
+
 async def _deliver_clip(
-    bot, context, chat_id, message_id, request_id, source, interval, ru
+    bot, context, chat_id, message_id, request_id, source, file_id, url, interval, ru
 ):
     try:
         async with bot._audio_conversion_semaphore:
             with tempfile.TemporaryDirectory(
                 prefix="bot-clip-", dir=settings.TEMP_DIR
             ) as directory:
+                if source is None or not source.is_file():
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        reply_to_message_id=message_id,
+                        text=(
+                            "Готовлю видео для обрезки…"
+                            if ru
+                            else "Preparing the video for trimming…"
+                        ),
+                    )
+                    source = await _recover_source(
+                        context.bot, file_id, url, Path(directory) / "source"
+                    )
                 output = Path(directory) / "clip.mp4"
                 await convert_video_clip(source, output, *interval)
                 with media_input(

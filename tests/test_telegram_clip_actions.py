@@ -180,3 +180,151 @@ async def test_provider_link_in_clip_reply_reaches_normal_intake(flow):
     bot.request_intake.handle_message.assert_awaited_once_with(reply, context)
     assert bot._clip_prompts
     assert not context.application.create_task.called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local,language", [(True, "ru"), (False, "en")])
+async def test_trim_delivered_video_without_cache(flow, monkeypatch, local, language):
+    from datetime import timedelta
+    from src.instagram_video_bot.services.download_models import MediaItem, VideoInfo
+
+    bot, context, update, reply, source = flow
+    bot.state_store.invalidate_cached_result(
+        7, "https://www.instagram.com/reel/example/"
+    )
+    source.unlink()
+    update.effective_user.language_code = language
+    update.callback_query.message.video = SimpleNamespace(
+        file_id="delivered", duration=timedelta(seconds=75)
+    )
+    monkeypatch.setattr(clips.settings, "TELEGRAM_LOCAL_MODE", local)
+    paths = []
+
+    async def fetch_provider(_self, url, directory):
+        assert url == "https://www.instagram.com/reel/example/"
+        path = directory / "video.mp4"
+        path.write_bytes(b"provider")
+        return VideoInfo(path, "", media_items=[MediaItem(path, "video")])
+
+    async def download(path):
+        path.write_bytes(b"telegram")
+        return path
+
+    context.bot.get_file = AsyncMock(
+        return_value=SimpleNamespace(download_to_drive=download)
+    )
+    monkeypatch.setattr(clips.VideoDownloader, "download_video", fetch_provider)
+
+    async def convert(path, output, start, end):
+        assert path.read_bytes() == (b"provider" if local else b"telegram")
+        assert (start, end) == (12, 25)
+        paths.append(path)
+        output.write_bytes(b"clip")
+
+    monkeypatch.setattr(clips, "convert_video_clip", convert)
+    await bot.clip_action_callback_handler(update, context)
+    prompt = context.bot.send_message.await_args.kwargs["text"]
+    assert all(value in prompt for value in ["0:12–0:25", "1:15", "1:00"])
+    assert ("Какой фрагмент" if local else "Which part") in prompt
+    context.bot.get_file.assert_not_awaited()
+    reply.message.text = "0:12–0:25"
+    await bot.handle_message(reply, context)
+    await context.application.tasks[0]
+    context.bot.send_video.assert_awaited_once()
+    assert (
+        "Готовлю видео" if local else "Preparing the video"
+    ) in context.bot.send_message.await_args.kwargs["text"]
+    assert len(paths) == 1 and not paths[0].exists()
+    if local:
+        context.bot.get_file.assert_not_awaited()
+    else:
+        context.bot.get_file.assert_awaited_once_with("delivered")
+
+
+@pytest.mark.asyncio
+async def test_unavailable_telegram_file_rechecks_provider_media(tmp_path, monkeypatch):
+    from telegram.error import BadRequest
+    from src.instagram_video_bot.services.download_models import (
+        MediaItem,
+        VideoInfo,
+        VideoDownloadError,
+    )
+
+    monkeypatch.setattr(clips.settings, "TELEGRAM_LOCAL_MODE", False)
+    telegram = SimpleNamespace(
+        get_file=AsyncMock(side_effect=BadRequest("File is too big"))
+    )
+    photo = MediaItem(tmp_path / "image.jpg", "photo")
+    download = AsyncMock(
+        return_value=VideoInfo(photo.file_path, "", media_items=[photo])
+    )
+    monkeypatch.setattr(clips.VideoDownloader, "download_video", download)
+    with pytest.raises(VideoDownloadError, match="single video"):
+        await clips._recover_source(
+            telegram,
+            "sent-video-id",
+            "https://www.instagram.com/reel/example/",
+            tmp_path / "source",
+        )
+    download.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_uncached_source_produces_playable_clip(flow, monkeypatch, tmp_path):
+    import shutil
+    import subprocess
+
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("FFmpeg tools unavailable")
+
+    bot, context, update, reply, source = flow
+    source.unlink()
+    update.callback_query.message.video = SimpleNamespace(
+        file_id="delivered", duration=4
+    )
+    monkeypatch.setattr(clips.settings, "TELEGRAM_LOCAL_MODE", False)
+    recovered_paths = []
+
+    async def download(path):
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=32x32:d=4",
+                str(path),
+            ],
+            check=True,
+        )
+        recovered_paths.append(path)
+        return path
+
+    async def inspect_upload(**kwargs):
+        duration = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "csv=p=0",
+                kwargs["video"].name,
+            ]
+        )
+        assert float(duration) == pytest.approx(2, abs=0.1)
+
+    context.bot.get_file = AsyncMock(
+        return_value=SimpleNamespace(download_to_drive=download)
+    )
+    context.bot.send_video.side_effect = inspect_upload
+    await bot.clip_action_callback_handler(update, context)
+    assert "0:00–0:04" in context.bot.send_message.await_args.kwargs["text"]
+    reply.message.text = "0:01–0:03"
+    await bot.handle_message(reply, context)
+    await context.application.tasks[0]
+    context.bot.send_video.assert_awaited_once()
+    assert len(recovered_paths) == 1 and not recovered_paths[0].exists()

@@ -220,23 +220,29 @@ class TelegramMediaSender:
         if (
             offer_video_actions
             and media_item.media_type == "video"
-            and settings.RESULT_CACHE_ENABLED
-            and media_item.file_path.is_file()
-            and media_item.file_path.stat().st_size
-            <= settings.TELEGRAM_LARGE_FILE_CACHE_THRESHOLD_BYTES
             and getattr(request_context, "request_id", None)
         ):
             russian = getattr(request_context, "language_code", "en") == "ru"
-            rows.append([
+            actions = []
+            if (
+                settings.RESULT_CACHE_ENABLED
+                and media_item.file_path.is_file()
+                and media_item.file_path.stat().st_size
+                <= settings.TELEGRAM_LARGE_FILE_CACHE_THRESHOLD_BYTES
+            ):
+                actions.append(
+                    InlineKeyboardButton(
+                        "🎵 Аудио" if russian else "🎵 Send audio",
+                        callback_data=f"audio:{request_context.request_id}",
+                    )
+                )
+            actions.append(
                 InlineKeyboardButton(
-                    "🎵 Аудио" if russian else "🎵 Send audio",
-                    callback_data=f"audio:{request_context.request_id}",
-                ),
-                InlineKeyboardButton(
-                    "✂️ Клип" if russian else "✂️ Clip",
+                    "✂️ Обрезать видео" if russian else "✂️ Trim video",
                     callback_data=f"clip:{request_context.request_id}",
-                ),
-            ])
+                )
+            )
+            rows.append(actions)
         if caption_button:
             rows.append([caption_button])
         markup = InlineKeyboardMarkup(rows) if rows else None
