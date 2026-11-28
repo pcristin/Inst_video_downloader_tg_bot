@@ -199,14 +199,22 @@ async def test_trim_delivered_video_without_cache(flow, monkeypatch, local, lang
     )
     monkeypatch.setattr(clips.settings, "TELEGRAM_LOCAL_MODE", local)
     paths = []
+    bot._audio_conversion_semaphore = asyncio.Semaphore(1)
+    bot._clip_recovery_semaphore = asyncio.Semaphore(1)
+
+    def check_recovery_slot():
+        assert bot._clip_recovery_semaphore.locked()
+        assert not bot._audio_conversion_semaphore.locked()
 
     async def fetch_provider(_self, url, directory):
+        check_recovery_slot()
         assert url == "https://www.instagram.com/reel/example/"
         path = directory / "video.mp4"
         path.write_bytes(b"provider")
         return VideoInfo(path, "", media_items=[MediaItem(path, "video")])
 
     async def download(path):
+        check_recovery_slot()
         path.write_bytes(b"telegram")
         return path
 
@@ -216,6 +224,8 @@ async def test_trim_delivered_video_without_cache(flow, monkeypatch, local, lang
     monkeypatch.setattr(clips.VideoDownloader, "download_video", fetch_provider)
 
     async def convert(path, output, start, end):
+        assert bot._audio_conversion_semaphore.locked()
+        assert not bot._clip_recovery_semaphore.locked()
         assert path.read_bytes() == (b"provider" if local else b"telegram")
         assert (start, end) == (12, 25)
         paths.append(path)
