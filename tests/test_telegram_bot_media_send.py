@@ -429,6 +429,9 @@ async def test_send_single_video_uses_send_video(tmp_path):
     button = fake_bot.video_calls[0]["reply_markup"].inline_keyboard[0][0]
     assert button.text == "🎵 Аудио"
     assert button.callback_data == "audio:req-1"
+    clip = fake_bot.video_calls[0]["reply_markup"].inline_keyboard[0][1]
+    assert clip.text == "✂️ Клип"
+    assert clip.callback_data == "clip:req-1"
 
 
 @pytest.mark.asyncio

@@ -23,6 +23,7 @@ from .download_models import MediaItem, VideoInfo
 from .async_state import call_state
 from .rich_text import RichText, media_caption_rich_text
 from .state_store import StateStore
+from .telegram.caption_actions import FullCaptions
 from .telegram_media_files import (
     cleanup_large_staged_files,
     cleanup_media_files,
@@ -46,6 +47,7 @@ class MediaRequestContext(Protocol):
     """Request fields required to send and cache Telegram media."""
 
     chat_id: int
+    user_id: int
     normalized_url: str
     original_message_id: int
     request_id: str
@@ -59,6 +61,7 @@ class TelegramMediaSender:
 
     def __init__(self, state_store: StateStore):
         self.state_store = state_store
+        self.full_captions = FullCaptions(settings.RECENT_RESULT_TTL_SECONDS)
 
     async def send_media(
         self,
@@ -70,7 +73,31 @@ class TelegramMediaSender:
     ) -> None:
         """Send one media item or a multi-item album based on downloader result."""
         media_items = video_info.media_items
-        caption = self.build_caption(video_info.title)
+        source_text = next(
+            (
+                text
+                for text in (
+                    video_info.title,
+                    video_info.description,
+                    *(item.caption for item in media_items),
+                )
+                if text and text.strip()
+            ),
+            "",
+        )
+        caption = self.build_caption(source_text)
+        caption_button = None
+        if (
+            source_text
+            and caption.text != media_caption_rich_text(source_text.strip()).text
+            and getattr(request_context, "user_id", None) is not None
+        ):
+            caption_button = self.full_captions.button(
+                source_text,
+                request_context.chat_id,
+                request_context.user_id,
+                getattr(request_context, "language_code", "en"),
+            )
 
         telegram_file_ids: list[str | None] = []
 
@@ -83,7 +110,8 @@ class TelegramMediaSender:
                     media_item,
                     caption,
                     fallback_to_local_on_rejected_file_id,
-                    offer_audio=True,
+                    offer_video_actions=True,
+                    caption_button=caption_button,
                 )
             )
             self._mark_first_media_sent(request_context)
@@ -135,6 +163,25 @@ class TelegramMediaSender:
             request_context, media_items, telegram_file_ids
         )
 
+        if caption_button:
+            try:
+                await context.bot.send_message(
+                    chat_id=request_context.chat_id,
+                    reply_to_message_id=request_context.original_message_id,
+                    text=(
+                        "Подпись к альбому"
+                        if getattr(request_context, "language_code", "en") == "ru"
+                        else "Album caption"
+                    ),
+                    reply_markup=InlineKeyboardMarkup([[caption_button]]),
+                )
+            except Exception:
+                # The album was acknowledged. An optional action must not replay it.
+                logger.warning(
+                    "Could not send full-caption button for delivered album",
+                    exc_info=True,
+                )
+
     @staticmethod
     def _mark_all_media_sent(request_context: MediaRequestContext) -> None:
         mark = getattr(request_context, "mark_all_media_sent", None)
@@ -166,11 +213,12 @@ class TelegramMediaSender:
         media_item: MediaItem,
         caption: RichText | None,
         fallback_to_local_on_rejected_file_id: bool,
-        offer_audio: bool = False,
+        offer_video_actions: bool = False,
+        caption_button: InlineKeyboardButton | None = None,
     ) -> str | None:
-        audio_markup = None
+        rows: list[list[InlineKeyboardButton]] = []
         if (
-            offer_audio
+            offer_video_actions
             and media_item.media_type == "video"
             and settings.RESULT_CACHE_ENABLED
             and media_item.file_path.is_file()
@@ -178,20 +226,20 @@ class TelegramMediaSender:
             <= settings.TELEGRAM_LARGE_FILE_CACHE_THRESHOLD_BYTES
             and getattr(request_context, "request_id", None)
         ):
-            label = (
-                "🎵 Аудио"
-                if getattr(request_context, "language_code", "en") == "ru"
-                else "🎵 Send audio"
-            )
-            audio_markup = InlineKeyboardMarkup(
-                [
-                    [
-                        InlineKeyboardButton(
-                            label, callback_data=f"audio:{request_context.request_id}"
-                        )
-                    ]
-                ]
-            )
+            russian = getattr(request_context, "language_code", "en") == "ru"
+            rows.append([
+                InlineKeyboardButton(
+                    "🎵 Аудио" if russian else "🎵 Send audio",
+                    callback_data=f"audio:{request_context.request_id}",
+                ),
+                InlineKeyboardButton(
+                    "✂️ Клип" if russian else "✂️ Clip",
+                    callback_data=f"clip:{request_context.request_id}",
+                ),
+            ])
+        if caption_button:
+            rows.append([caption_button])
+        markup = InlineKeyboardMarkup(rows) if rows else None
         if media_item.telegram_file_id:
             try:
                 message = await self._send_single_media_value(
@@ -200,7 +248,7 @@ class TelegramMediaSender:
                     media_item,
                     caption,
                     media_item.telegram_file_id,
-                    reply_markup=audio_markup,
+                    reply_markup=markup,
                 )
                 return self.extract_telegram_file_id(message, media_item.media_type)
             except BadRequest as exc:
@@ -236,7 +284,7 @@ class TelegramMediaSender:
                     caption,
                     media_file,
                     timeout_kwargs=timeout_kwargs,
-                    reply_markup=audio_markup,
+                    reply_markup=markup,
                 )
 
         message = await call_telegram_with_retries(
@@ -280,6 +328,7 @@ class TelegramMediaSender:
         return await context.bot.send_photo(
             chat_id=request_context.chat_id,
             photo=media_value,
+            reply_markup=reply_markup,
             caption=caption_text,
             caption_entities=caption_entities,
             reply_to_message_id=request_context.original_message_id,
