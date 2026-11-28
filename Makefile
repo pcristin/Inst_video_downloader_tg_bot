@@ -28,7 +28,7 @@ help: ## Show this help message
 	@echo '👥 Account Management:'
 	@echo '  accounts-list    List accounts with proxy assignments'
 	@echo '  accounts-status  Show account status'
-	@echo '  accounts-setup   Setup all accounts (create sessions)'
+	@echo '  accounts-setup   Set up all accounts (alias: setup-2fa)'
 	@echo '  accounts-rotate  Rotate to next account'
 	@echo '  accounts-reset   Reset banned accounts'
 	@echo '  accounts-reset-old Reset accounts banned longer than HOURS (default 24)'
@@ -84,8 +84,7 @@ clean: ## Clean up temporary files and Docker volumes
 	docker compose down -v
 	rm -rf temp/* logs/* sessions/* 2fa_qr.png
 
-setup-2fa: ## Set up two-factor authentication
-	./docker-setup-2fa.sh
+setup-2fa: accounts-setup ## Log in configured accounts using their TOTP secrets
 
 dev: ## Start in development mode with live reload
 	docker compose -f docker-compose.yml -f docker-compose.dev.yml up
@@ -140,11 +139,5 @@ accounts-activate: ## Stop bot, install checked roster, then restart
 	@$(COMPOSE) stop instagram-video-bot && { uv run --frozen python rotate_accounts.py activate --candidates "$(CANDIDATES)"; result=$$?; $(COMPOSE) up -d --force-recreate --no-deps instagram-video-bot || exit $$?; exit $$result; }
 
 # Session Management Commands
-sessions-clean: ## Clean all session files (forces fresh login for all accounts)
-	docker compose run --rm --entrypoint sh instagram-video-bot -c "rm -f /app/sessions/*.json && echo 'All session files deleted. Accounts will need to login again.'"
-
-sessions-backup: ## Backup all session files
-	docker compose run --rm --entrypoint sh instagram-video-bot -c "mkdir -p /app/sessions/backup && cp /app/sessions/*.json /app/sessions/backup/ 2>/dev/null && echo 'Session files backed up to sessions/backup/' || echo 'No session files to backup'"
-
-sessions-restore: ## Restore session files from backup
-	docker compose run --rm --entrypoint sh instagram-video-bot -c "cp /app/sessions/backup/*.json /app/sessions/ 2>/dev/null && echo 'Session files restored from backup' || echo 'No backup files found'"
+sessions-clean sessions-backup sessions-restore:
+	$(COMPOSE) run --rm --no-deps --entrypoint /app/.venv/bin/python instagram-video-bot -m src.instagram_video_bot.utils.session_files $(@:sessions-%=%)

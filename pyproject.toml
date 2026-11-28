@@ -10,11 +10,11 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "python-telegram-bot==22.8",
-  "instagrapi==3.0.16",
+  "instagrapi==3.2.22",
   "pydantic==2.13.5",
   "pydantic-settings==2.15.0",
   "python-dotenv==1.2.2",
-  "yt-dlp==2026.8.19",
+  "yt-dlp==2026.11.23",
   "pyotp==2.9.0",
   "requests==2.34.2",
   "aiofiles==25.1.0",
@@ -36,9 +36,6 @@ dev = [
 [tool.uv]
 environments = ["sys_platform != 'android'"]
 exclude-newer-package = { instagrapi = false, pydantic = false, pydantic-core = false }
-
-[tool.uv.sources]
-instagrapi = { path = "vendor/instagrapi-3.0.16-1pillow13-py3-none-any.whl" }
 
 [tool.setuptools.package-dir]
 "" = "src"
