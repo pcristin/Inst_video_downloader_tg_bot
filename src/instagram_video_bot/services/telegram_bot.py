@@ -48,6 +48,8 @@ from .job_manager import JobManager, SharedJob
 from .job_states import FailureDetails, FailureStage, classify_failure
 from .request_parser import ParsedRequestLink, RequestParser
 from .state_store import CachedMediaEntry, StateStore
+from .telegram.caption_actions import full_caption_callback
+from .telegram.clip_actions import clip_callback, handle_clip_reply
 from .telegram.command_handlers import TelegramCommandHandlers
 from .telegram.inline_actions import (
     InlineAction,
@@ -143,6 +145,8 @@ class TelegramBot:
         self._active_audio_requests: set[str] = set()
         self._audio_action_tasks: dict[str, asyncio.Task[None]] = {}
         self._audio_conversion_semaphore = asyncio.Semaphore(2)
+        self._clip_prompts = {}
+        self._active_clip_requests: set[str] = set()
         self.request_contexts: dict[str, RequestContext] = {}
         self.request_intake = TelegramRequestIntake(self)
         self.command_handlers = TelegramCommandHandlers(self)
@@ -155,7 +159,19 @@ class TelegramBot:
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
         """Handle incoming messages by queueing supported provider links."""
+        if await handle_clip_reply(self, update, context):
+            return
         await self.request_intake.handle_message(update, context)
+
+    async def clip_action_callback_handler(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        await clip_callback(self, update, context)
+
+    async def full_caption_callback_handler(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        await full_caption_callback(self, update, context)
 
     async def job_action_callback_handler(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE

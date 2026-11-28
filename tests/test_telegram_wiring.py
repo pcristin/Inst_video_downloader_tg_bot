@@ -36,3 +36,27 @@ def test_application_builder_uses_local_api_urls(monkeypatch):
     assert application.bot.local_mode is True
     assert str(application.bot.base_url) == "http://local-api:8081/bot123:test"
     assert str(application.bot.base_file_url) == "http://local-api:8081/file/bot123:test"
+
+
+def test_standard_app_routes_media_action_buttons(tmp_path, monkeypatch):
+    from telegram.ext import CallbackQueryHandler
+
+    from src.instagram_video_bot.services.state_store import StateStore
+    from src.instagram_video_bot.services.telegram_bot import TelegramBot
+
+    monkeypatch.setattr(telegram_wiring.settings, "BOT_TOKEN", "123:test")
+    monkeypatch.setattr(telegram_wiring.settings, "BOT_LEGACY_REDIRECT_MODE", False)
+    service = TelegramBot(state_store=StateStore(tmp_path / "state.db"))
+    application, mode = telegram_wiring.build_telegram_application(service)
+    assert mode == "standard"
+    for data, expected in [
+        ("clip:req-1", service.clip_action_callback_handler),
+        ("caption:some_token", service.full_caption_callback_handler),
+    ]:
+        matches = [
+            handler.callback
+            for handler in application.handlers[0]
+            if isinstance(handler, CallbackQueryHandler)
+            and handler.pattern.fullmatch(data)
+        ]
+        assert matches == [expected]
