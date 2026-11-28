@@ -21,6 +21,7 @@ from ...config.settings import settings
 from ..chaos_text import ChaosText
 from ..clip_conversion import MAX_CLIP_SECONDS, convert_video_clip
 from ..download_models import VideoDownloadError
+from ..request_parser import RequestParser
 from ..media_metadata import probe_video_metadata
 from ..telegram_media_files import effective_upload_limit_bytes, media_input
 from ..telegram_media_retry import is_ambiguous_telegram_delivery_error
@@ -181,9 +182,10 @@ async def handle_clip_reply(
     chat_id = update.effective_chat.id
     user_id = update.effective_user.id
     key = (chat_id, user_id, parent.message_id)
-    prompt = bot._clip_prompts.pop(key, None)
-    if prompt is None:
+    prompt = bot._clip_prompts.get(key)
+    if prompt is None or RequestParser.extract_supported_links(msg.text, limit=1):
         return False
+    del bot._clip_prompts[key]
     language = bot._language_for_update(update)
     ru = language == "ru"
     row = bot.state_store.get_request_for_action(prompt.request_id)

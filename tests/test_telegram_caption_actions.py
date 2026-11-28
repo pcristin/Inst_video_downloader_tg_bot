@@ -150,3 +150,33 @@ async def test_caption_expiry_and_bounded_retention(monkeypatch):
         None,
     )
     query.answer.assert_awaited_with("This caption has expired.", show_alert=True)
+
+
+@pytest.mark.asyncio
+async def test_partial_caption_failure_notifies_without_replaying_chunks():
+    sender, request, context = setup_delivery()
+    button = sender.full_captions.button(
+        "x" * 10000, request.chat_id, request.user_id, "en"
+    )
+    service = SimpleNamespace(
+        media_sender=sender,
+        _language_for_update=lambda _: "en",
+        _consume_user_rate_limit=lambda *a, **kw: {"allowed": True},
+    )
+    query = SimpleNamespace(
+        data=button.callback_data,
+        from_user=SimpleNamespace(id=request.user_id),
+        message=SimpleNamespace(message_id=9),
+        answer=AsyncMock(),
+    )
+    update = SimpleNamespace(
+        callback_query=query, effective_chat=SimpleNamespace(id=request.chat_id)
+    )
+    context.bot.send_message.side_effect = [None, BadRequest("failed"), None]
+    await caption_actions.full_caption_callback(service, update, context)
+    calls = context.bot.send_message.await_args_list
+    assert len(calls) == 3
+    assert (
+        calls[2].kwargs["text"]
+        == "Could not send the entire caption. Tap Full caption to try again."
+    )

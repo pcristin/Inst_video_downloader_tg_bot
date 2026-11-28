@@ -15,7 +15,8 @@ from src.instagram_video_bot.services.clip_conversion import convert_video_clip
     reason="FFmpeg tools unavailable",
 )
 @pytest.mark.asyncio
-async def test_clip_cuts_requested_second_from_silent_video(tmp_path):
+@pytest.mark.parametrize("audio", [False, True])
+async def test_clip_cuts_requested_second(tmp_path, audio):
     source = tmp_path / "source.mp4"
     output = tmp_path / "clip.mp4"
     subprocess.run(
@@ -31,6 +32,7 @@ async def test_clip_cuts_requested_second_from_silent_video(tmp_path):
             "lavfi",
             "-i",
             "color=green:s=32x32:d=2",
+            *(["-f", "lavfi", "-i", "sine=duration=3"] if audio else []),
             "-filter_complex",
             "[0:v][1:v]concat=n=2:v=1:a=0",
             "-c:v",
@@ -52,7 +54,11 @@ async def test_clip_cuts_requested_second_from_silent_video(tmp_path):
             str(output),
         ]
     )
-    (stream,) = json.loads(result)["streams"]
+    streams = json.loads(result)["streams"]
+    assert [s["codec_name"] for s in streams] == (
+        ["h264", "aac"] if audio else ["h264"]
+    )
+    stream = streams[0]
     assert stream["codec_name"] == "h264"
     assert float(stream["duration"]) == pytest.approx(1, abs=0.05)
     pixel = subprocess.check_output(
@@ -99,3 +105,30 @@ async def test_stops_ffmpeg_on_timeout_or_cancellation(tmp_path, monkeypatch, ca
     with pytest.raises(asyncio.CancelledError if cancel else asyncio.TimeoutError):
         await task
     assert processes[0].returncode == -signal.SIGKILL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("start", "end"), [(-1, 2), (2, 2), (3, 2), (0, 61)])
+async def test_invalid_clip_interval(tmp_path, start, end):
+    with pytest.raises(ValueError, match="Invalid clip interval"):
+        await convert_video_clip(tmp_path / "source", tmp_path / "out", start, end)
+
+
+@pytest.mark.asyncio
+async def test_failed_process_reports_stderr_tail(tmp_path, monkeypatch):
+    popen = subprocess.Popen
+
+    def fail(command, **kwargs):
+        return popen(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.stderr.write('prefix' + 'x'*1000 + 'bad stream'); sys.exit(2)",
+            ],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(subprocess, "Popen", fail)
+    with pytest.raises(OSError, match="bad stream") as exc:
+        await convert_video_clip(tmp_path / "source", tmp_path / "out", 0, 1)
+    assert "prefix" not in str(exc.value)

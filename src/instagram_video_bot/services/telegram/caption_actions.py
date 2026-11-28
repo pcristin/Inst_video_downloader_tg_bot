@@ -5,13 +5,17 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass
+import logging
 import secrets
 from time import monotonic
 
 from telegram import InlineKeyboardButton, MessageEntity, Update
+from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from ..chaos_text import ChaosText
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -115,12 +119,31 @@ async def full_caption_callback(
         )
         return
     await query.answer()
-    for chunk in caption_chunks(caption.text):
-        await context.bot.send_message(
-            chat_id=caption.chat_id,
-            reply_to_message_id=query.message.message_id,
-            text=chunk,
-            entities=[
-                MessageEntity(MessageEntity.PRE, 0, len(chunk.encode("utf-16-le")) // 2)
-            ],
-        )
+    try:
+        for chunk in caption_chunks(caption.text):
+            await context.bot.send_message(
+                chat_id=caption.chat_id,
+                reply_to_message_id=query.message.message_id,
+                text=chunk,
+                entities=[
+                    MessageEntity(
+                        MessageEntity.PRE, 0, len(chunk.encode("utf-16-le")) // 2
+                    )
+                ],
+            )
+    except TelegramError:
+        logger.warning("Full caption delivery interrupted", exc_info=True)
+        try:
+            await context.bot.send_message(
+                chat_id=caption.chat_id,
+                text=(
+                    "Не удалось отправить всю подпись. Нажмите «Полная подпись» ещё раз."
+                    if russian
+                    else "Could not send the entire caption. Tap Full caption to try again."
+                ),
+                reply_to_message_id=query.message.message_id,
+            )
+        except TelegramError:
+            logger.warning(
+                "Could not notify requester of caption delivery failure", exc_info=True
+            )

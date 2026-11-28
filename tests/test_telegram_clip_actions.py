@@ -168,3 +168,15 @@ async def test_conversion_failure_cleans_files_and_allows_retry(flow, monkeypatc
     assert not outputs[0].exists()
     assert not bot._active_clip_requests
     assert "Could not prepare" in context.bot.send_message.await_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_provider_link_in_clip_reply_reaches_normal_intake(flow):
+    bot, context, update, reply, _ = flow
+    await clips.clip_callback(bot, update, context)
+    reply.message.text = "Next: https://www.instagram.com/reel/example/"
+    bot.request_intake.handle_message = AsyncMock()
+    await bot.handle_message(reply, context)
+    bot.request_intake.handle_message.assert_awaited_once_with(reply, context)
+    assert bot._clip_prompts
+    assert not context.application.create_task.called
