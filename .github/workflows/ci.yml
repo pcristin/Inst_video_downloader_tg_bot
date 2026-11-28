@@ -37,3 +37,6 @@ jobs:
 
       - name: Build Docker image
         run: docker build -t inst-video-downloader-tg-bot:ci .
+
+      - name: Exercise session maintenance in the runtime image
+        run: sh scripts/smoke_sessions.sh

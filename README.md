@@ -402,7 +402,8 @@ LOG_LEVEL=DEBUG make up
 # Check account health
 make accounts-status
 
-# Test 2FA code generation
+# Create sessions for roster accounts using their configured TOTP secrets
+make setup-2fa
 
 # Validate configuration
 make test-health
