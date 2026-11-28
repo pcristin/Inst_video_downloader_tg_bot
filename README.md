@@ -355,9 +355,9 @@ Inline mode sends media into the chat where the inline result is selected. Direc
 
 For directly pasted links, a single delivered video has a **🎵 Audio** button when its source stays in the recent-result cache. It converts the video to MP3 and replies in the same chat. The button expires with the cache (four hours by default); send the link again if it has expired. Albums, large videos removed from local cache, and inline deliveries do not show this button.
 
-Tap **✂️ Clip** on a cached single video and reply to the bot’s prompt with a range such as `0:12–0:25`. The bot sends that segment as a new video in the same chat. Clips can be up to 60 seconds long. The prompt accepts replies from the requester for five minutes.
+Tap **✂️ Trim video** on a directly delivered single video and reply to the bot’s prompt with a range such as `0:12–0:25`. After you choose the range, the bot uses its cached video when available or fetches the source again, then sends the segment in the same chat. Clips can be up to 60 seconds long. The prompt accepts replies from the requester for five minutes.
 
-When a directly delivered photo, video, or album has a shortened caption, **Full caption** sends the available text in separate messages you can copy. Caption buttons expire with the recent-result TTL (four hours by default), when the bot restarts, or when newer captions fill the 1,024-entry limit.
+When a directly delivered photo, video, or album has a shortened caption, **Read full caption** sends the available text in separate messages you can copy. Caption buttons expire with the recent-result TTL (four hours by default), when the bot restarts, or when newer captions fill the 1,024-entry limit.
 
 For users who do not already have inline access, the first inline selection is a Stars invoice or subscription invoice link. After the payment succeeds, they run the same inline query again and select "Send media here"; that second result is the one the bot edits into the requested media. One-time payments grant that retry only for the paid link, and are refunded if delivery for that paid link fails.
 

@@ -43,8 +43,13 @@ async def test_full_caption_without_cached_media(monkeypatch, media_type):
         context, request, VideoInfo(file_path, "", media_items=[item])
     )
     sent = getattr(context.bot, f"send_{media_type}").await_args.kwargs
-    button = sent["reply_markup"].inline_keyboard[0][0]
-    assert button.text == "Полная подпись"
+    rows = sent["reply_markup"].inline_keyboard
+    if media_type == "video":
+        assert [b.callback_data for b in rows[0]] == ["clip:request"]
+    else:
+        assert len(rows) == 1
+    button = rows[-1][0]
+    assert button.text == "Читать полностью"
     assert len(button.callback_data.encode()) <= 64
     assert sent["caption"].endswith("...")
     service = SimpleNamespace(
@@ -110,7 +115,7 @@ async def test_album_sends_one_action_after_all_groups_and_tolerates_failure():
     button = context.bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[
         0
     ][0]
-    assert button.text == "Full caption"
+    assert button.text == "Read full caption"
     assert (
         sender.full_captions.get(button.callback_data.split(":")[1]).text
         == info.description
@@ -178,5 +183,5 @@ async def test_partial_caption_failure_notifies_without_replaying_chunks():
     assert len(calls) == 3
     assert (
         calls[2].kwargs["text"]
-        == "Could not send the entire caption. Tap Full caption to try again."
+        == "Could not send the entire caption. Tap Read full caption to try again."
     )

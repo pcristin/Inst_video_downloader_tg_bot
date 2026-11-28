@@ -430,7 +430,7 @@ async def test_send_single_video_uses_send_video(tmp_path):
     assert button.text == "🎵 Аудио"
     assert button.callback_data == "audio:req-1"
     clip = fake_bot.video_calls[0]["reply_markup"].inline_keyboard[0][1]
-    assert clip.text == "✂️ Клип"
+    assert clip.text == "✂️ Обрезать видео"
     assert clip.callback_data == "clip:req-1"
 
 
@@ -454,7 +454,8 @@ async def test_large_single_video_does_not_offer_audio_after_cache_cleanup(
 
     await telegram_bot._send_media(context, request_context, info)
 
-    assert fake_bot.video_calls[0]["reply_markup"] is None
+    buttons = fake_bot.video_calls[0]["reply_markup"].inline_keyboard[0]
+    assert [b.callback_data for b in buttons] == ["clip:req-1"]
     assert not video_file.exists()
 
 

@@ -145,6 +145,7 @@ class TelegramBot:
         self._active_audio_requests: set[str] = set()
         self._audio_action_tasks: dict[str, asyncio.Task[None]] = {}
         self._audio_conversion_semaphore = asyncio.Semaphore(2)
+        self._clip_job_semaphore = asyncio.Semaphore(2)
         self._clip_prompts = {}
         self._active_clip_requests: set[str] = set()
         self.request_contexts: dict[str, RequestContext] = {}
