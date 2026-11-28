@@ -300,41 +300,41 @@ async def _deliver_clip(
     bot, context, chat_id, message_id, request_id, source, file_id, url, interval, ru
 ):
     try:
-        with tempfile.TemporaryDirectory(
-            prefix="bot-clip-", dir=settings.TEMP_DIR
-        ) as directory:
-            if source is None or not source.is_file():
-                await context.bot.send_message(
-                    chat_id=chat_id,
-                    reply_to_message_id=message_id,
-                    text=(
-                        "Готовлю видео для обрезки…"
-                        if ru
-                        else "Preparing the video for trimming…"
-                    ),
-                )
-                async with bot._clip_recovery_semaphore:
+        async with bot._clip_job_semaphore:
+            with tempfile.TemporaryDirectory(
+                prefix="bot-clip-", dir=settings.TEMP_DIR
+            ) as directory:
+                if source is None or not source.is_file():
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        reply_to_message_id=message_id,
+                        text=(
+                            "Готовлю видео для обрезки…"
+                            if ru
+                            else "Preparing the video for trimming…"
+                        ),
+                    )
                     source = await _recover_source(
                         context.bot, file_id, url, Path(directory) / "source"
                     )
-            output = Path(directory) / "clip.mp4"
-            async with bot._audio_conversion_semaphore:
-                await convert_video_clip(source, output, *interval)
-            with media_input(
-                output,
-                local_mode=settings.TELEGRAM_LOCAL_MODE,
-                max_upload_bytes=effective_upload_limit_bytes(
-                    settings.TELEGRAM_LOCAL_MODE, settings.TELEGRAM_MAX_UPLOAD_BYTES
-                ),
-                shared_root=settings.TEMP_DIR,
-            ) as video:
-                await context.bot.send_video(
-                    chat_id=chat_id,
-                    video=video,
-                    **bot.media_sender._telegram_media_timeout_kwargs(),
-                    supports_streaming=True,
-                    reply_to_message_id=message_id,
-                )
+                output = Path(directory) / "clip.mp4"
+                async with bot._audio_conversion_semaphore:
+                    await convert_video_clip(source, output, *interval)
+                with media_input(
+                    output,
+                    local_mode=settings.TELEGRAM_LOCAL_MODE,
+                    max_upload_bytes=effective_upload_limit_bytes(
+                        settings.TELEGRAM_LOCAL_MODE, settings.TELEGRAM_MAX_UPLOAD_BYTES
+                    ),
+                    shared_root=settings.TEMP_DIR,
+                ) as video:
+                    await context.bot.send_video(
+                        chat_id=chat_id,
+                        video=video,
+                        **bot.media_sender._telegram_media_timeout_kwargs(),
+                        supports_streaming=True,
+                        reply_to_message_id=message_id,
+                    )
     except (OSError, TelegramError, VideoDownloadError) as error:
         logger.warning("Clip failed for request %s: %s", request_id, error)
         if is_ambiguous_telegram_delivery_error(error):

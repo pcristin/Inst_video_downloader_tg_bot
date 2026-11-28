@@ -200,10 +200,10 @@ async def test_trim_delivered_video_without_cache(flow, monkeypatch, local, lang
     monkeypatch.setattr(clips.settings, "TELEGRAM_LOCAL_MODE", local)
     paths = []
     bot._audio_conversion_semaphore = asyncio.Semaphore(1)
-    bot._clip_recovery_semaphore = asyncio.Semaphore(1)
+    bot._clip_job_semaphore = asyncio.Semaphore(1)
 
     def check_recovery_slot():
-        assert bot._clip_recovery_semaphore.locked()
+        assert bot._clip_job_semaphore.locked()
         assert not bot._audio_conversion_semaphore.locked()
 
     async def fetch_provider(_self, url, directory):
@@ -218,6 +218,11 @@ async def test_trim_delivered_video_without_cache(flow, monkeypatch, local, lang
         path.write_bytes(b"telegram")
         return path
 
+    async def send_video(**kwargs):
+        assert bot._clip_job_semaphore.locked()
+        assert not bot._audio_conversion_semaphore.locked()
+
+    context.bot.send_video.side_effect = send_video
     context.bot.get_file = AsyncMock(
         return_value=SimpleNamespace(download_to_drive=download)
     )
@@ -225,7 +230,7 @@ async def test_trim_delivered_video_without_cache(flow, monkeypatch, local, lang
 
     async def convert(path, output, start, end):
         assert bot._audio_conversion_semaphore.locked()
-        assert not bot._clip_recovery_semaphore.locked()
+        assert bot._clip_job_semaphore.locked()
         assert path.read_bytes() == (b"provider" if local else b"telegram")
         assert (start, end) == (12, 25)
         paths.append(path)
@@ -245,6 +250,7 @@ async def test_trim_delivered_video_without_cache(flow, monkeypatch, local, lang
         "Готовлю видео" if local else "Preparing the video"
     ) in context.bot.send_message.await_args.kwargs["text"]
     assert len(paths) == 1 and not paths[0].exists()
+    assert not bot._clip_job_semaphore.locked()
     if local:
         context.bot.get_file.assert_not_awaited()
     else:
