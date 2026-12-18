@@ -953,6 +953,44 @@ async def test_inline_delivery_retries_provider_download_failure(monkeypatch, tm
 
 
 @pytest.mark.asyncio
+async def test_inline_rate_limit_offers_later_retry_without_repeating_download(monkeypatch, tmp_path):
+    from src.instagram_video_bot.services.instagram_rate_limit import InstagramPublicRateLimit
+
+    monkeypatch.setattr(settings, "INLINE_STORAGE_CHAT_ID", -100)
+    monkeypatch.setattr(settings, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(settings, "PROVIDER_RETRY_BACKOFF_SECONDS", 0)
+    store = StateStore(tmp_path / "state.db")
+    url = "https://www.instagram.com/reel/abc/"
+    store.create_inline_session(
+        session_token="limit", user_id=1001, original_url=url, normalized_url=url,
+        provider="instagram", provider_label="Instagram",
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+    )
+    store.attach_inline_message("limit", inline_message_id="inline-msg")
+    attempts = []
+    edits = []
+
+    async def download(self, original_url, target_dir):
+        attempts.append(original_url)
+        raise InstagramPublicRateLimit(120)
+
+    async def edit_message_text(**kwargs):
+        edits.append(kwargs)
+
+    monkeypatch.setattr("src.instagram_video_bot.services.telegram_bot.VideoDownloader.download_video", download)
+    await TelegramBot(state_store=store)._deliver_inline_session(
+        SimpleNamespace(bot=SimpleNamespace(edit_message_text=edit_message_text)),
+        session_token="limit", one_time_payment_id=None,
+    )
+    assert attempts == [url]
+    session = store.get_inline_session("limit")
+    assert session["failure_class"] == "provider_rate_limited"
+    assert session["failure_retryable"]
+    assert edits[-1]["reply_markup"] is not None
+    assert "later" in edits[-1]["text"].lower()
+
+
+@pytest.mark.asyncio
 async def test_inline_download_wrapper_does_not_retry_permanent_failure(
     monkeypatch, tmp_path
 ):

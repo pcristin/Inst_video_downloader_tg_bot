@@ -17,6 +17,7 @@ from typing import Any
 from ..config.settings import settings
 from .download_models import AuthenticationError, DownloadError, MediaItem, VideoInfo
 from .instagram_fast_extractor import InstagramFastExtractorError
+from .instagram_rate_limit import InstagramPublicRateLimit
 from .subprocess_lifecycle import terminate_process_group
 from .instagram_auth_pool import load_configured_instagram_auth_pool
 
@@ -41,6 +42,8 @@ def decode_result(data: dict[str, Any] | None) -> VideoInfo | None:
 def decode_error(response: dict[str, Any]) -> Exception:
     error_type = response.get("error_type")
     message = str(response.get("message", "Instagram worker failed"))
+    if error_type == "InstagramPublicRateLimit":
+        return InstagramPublicRateLimit(response.get("retry_after_seconds"))
     if error_type == "InstagramFastExtractorError":
         error = InstagramFastExtractorError(message)
         error.endpoint_timings = response.get("endpoint_timings", [])
@@ -48,9 +51,11 @@ def decode_error(response: dict[str, Any]) -> Exception:
         return error
     if error_type == "AuthenticationError":
         return AuthenticationError(message)
-    if error_type == "InstagramAuthError":
+    if error_type in {"InstagramAuthError", "AccountSuspended"}:
         from .instagram_client import InstagramAuthError
 
+        if error_type == "AccountSuspended":
+            return InstagramAuthError("account_suspended")
         return InstagramAuthError(message)
     return DownloadError(message)
 
@@ -184,6 +189,8 @@ def main() -> None:
             "error_type": type(error).__name__,
             "message": str(error),
         }
+        if isinstance(error, InstagramPublicRateLimit):
+            response["retry_after_seconds"] = error.retry_after_seconds
         if isinstance(error, InstagramFastExtractorError):
             response.update(
                 error_type="InstagramFastExtractorError",

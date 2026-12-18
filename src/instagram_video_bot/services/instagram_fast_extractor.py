@@ -22,6 +22,7 @@ from urllib.parse import quote, urlparse
 import requests
 
 from ..config.settings import settings
+from .instagram_rate_limit import InstagramPublicRateLimit
 from .instagram_auth_pool import (
     InstagramAuthContext,
     InstagramAuthPool,
@@ -1129,6 +1130,10 @@ class InstagramFastExtractor:
                 allow_redirects=allow_redirects,
                 proxies=proxies,
             )
+            if not auth_context and getattr(response, "status_code", None) == 429:
+                retry_after = response.headers.get("Retry-After")
+                response.close()
+                raise InstagramPublicRateLimit(retry_after)
             if classify_auth_failure:
                 auth_failure_reason = self._mark_auth_cooldown_from_response(
                     response,
@@ -1139,7 +1144,7 @@ class InstagramFastExtractor:
                     raise _InstagramAuthContextUnavailable("auth_context_unusable")
             response.raise_for_status()
             return response
-        except _InstagramAuthContextUnavailable:
+        except (_InstagramAuthContextUnavailable, InstagramPublicRateLimit):
             raise
         except Exception as exc:
             parsed_url = urlparse(url)

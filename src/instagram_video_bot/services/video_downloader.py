@@ -10,13 +10,11 @@ import time
 from collections.abc import Callable
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from time import perf_counter
 from typing import AsyncIterator, Optional, TypeVar
 from urllib.parse import urlparse
-
-from instagrapi.exceptions import BadPassword, ChallengeRequired, FeedbackRequired, LoginRequired, PleaseWaitFewMinutes
 
 from ..config.settings import settings
 from ..utils.account_manager import get_account_manager
@@ -30,10 +28,11 @@ from .download_models import (
     VideoDownloadError,
     VideoInfo,
 )
-from .instagram_client import InstagramAuthError, InstagramClient
+from .instagram_client import InstagramAuthError, InstagramClient, translate_session_errors
 from .instagram_auth_pool import load_configured_instagram_auth_pool
 from .instagram_fast_extractor import InstagramFastExtractor
 from .instagram_provider_runtime import InstagramProviderRuntime
+from .instagram_rate_limit import InstagramPublicRateLimit, public_instagram_request
 from .media_normalizer import normalize_instagram_media
 from .provider_adapters import (
     InstagramProviderAdapter,
@@ -77,14 +76,8 @@ class _SavedSessionInstagramClient(InstagramClient):
     def _is_session_valid(self) -> bool:
         # The legacy validator collapses transport failures into False. Preserve
         # them here so only an explicit remote rejection can quarantine a lease.
-        try:
+        with translate_session_errors():
             self.client.get_timeline_feed()
-        except (PleaseWaitFewMinutes, FeedbackRequired) as error:
-            raise InstagramAuthError("rate_limited") from error
-        except (LoginRequired, ChallengeRequired) as error:
-            raise InstagramAuthError("auth_challenge") from error
-        except BadPassword as error:
-            raise InstagramAuthError("invalid username or password") from error
         return True
 
     def _relogin(self) -> bool:
@@ -308,6 +301,10 @@ class VideoDownloader:
             except asyncio.CancelledError:
                 type(self)._fast_probe_running = False
                 raise
+            except InstagramPublicRateLimit as error:
+                type(self)._fast_probe_running = False
+                self.last_provider_metrics.instagram_fast_status = "rate_limited"
+                fast_error = error
             except Exception as error:
                 self._record_fast_outcome(False)
                 fast_error = error
@@ -330,12 +327,14 @@ class VideoDownloader:
                     },
                 )
 
+        if isinstance(fast_error, InstagramPublicRateLimit) and auth_first:
+            raise fast_error
         if getattr(self, "race_public_owned", None) is not None and self.race_public_owned.is_set():
             raise DownloadError("race_public_owned")
         if getattr(self, "race_public_owned", None) is not None:
             self.race_public_owned.set()
         self.last_provider_metrics.instagram_fallback_attempted = True
-        if not is_story_url:
+        if not is_story_url and not isinstance(fast_error, InstagramPublicRateLimit):
             try:
                 async with self._instagram_provider_slot():
                     public_result = await self._run_instagram_operation(
@@ -357,6 +356,10 @@ class VideoDownloader:
                         getattr(public_result, "instagram_metadata_reused", False)
                     )
                     return public_result
+            except InstagramPublicRateLimit as error:
+                if auth_first:
+                    raise
+                fast_error = error
             except Exception as error:
                 logger.info(
                     "Public yt-dlp recovery failed; falling back to account path",
@@ -366,6 +369,8 @@ class VideoDownloader:
         if auth_first:
             self._raise_final_download_error(None, fast_error)
         manager = get_account_manager()
+        if isinstance(fast_error, InstagramPublicRateLimit) and not manager and not settings.IG_USERNAME:
+            raise fast_error
         if manager:
             result = await self._download_with_account_leases(url, output_dir, fast_error)
         else:
@@ -517,16 +522,16 @@ class VideoDownloader:
                 self.last_provider_metrics.instagram_auth_failures += 1
                 account_failure_reason = self._classify_instagram_account_failure(auth_error)
                 self.last_provider_metrics.failure_class = (
-                    "rate_limited" if priority_only and account_failure_reason == "rate_limited"
+                    account_failure_reason
+                    if account_failure_reason in {"rate_limited", "account_suspended"}
                     else "auth_challenge"
                 )
                 logger.warning(
-                    "Authentication-like failure during download",
+                    "Instagram account unavailable (%s)",
+                    account_failure_reason,
                     extra={
-                        "failure_class": "auth_challenge",
+                        "failure_class": self.last_provider_metrics.failure_class,
                         "attempt": attempt + 1,
-                        "username": account.username,
-                        "error": str(auth_error),
                     },
                 )
                 event = manager.record_account_failure(account, account_failure_reason)
@@ -663,6 +668,8 @@ class VideoDownloader:
     def _classify_instagram_account_failure(error: Exception) -> str:
         """Map auth-like Instagram errors to account quarantine reasons."""
         text = str(error).lower()
+        if text == "account_suspended":
+            return "account_suspended"
         if "manual verification" in text or "ufac" in text or "web bloks" in text:
             return "manual_verification"
         if "unknown step_name" in text or "challenge resolver" in text:
@@ -798,14 +805,12 @@ class VideoDownloader:
         account=None,
         **timeout_callbacks,
     ) -> VideoInfo | None:
-        if not settings.INSTAGRAM_ISOLATED_WORKERS_ENABLED:
-            return await self._run_instagram_sync(operation, **timeout_callbacks)
         payload: dict[str, object] = {
             "action": action,
             "url": url,
             "output_dir": str(output_dir),
         }
-        if account is not None:
+        if settings.INSTAGRAM_ISOLATED_WORKERS_ENABLED and account is not None:
             payload["account"] = {
                 "username": account.username,
                 "password": account.password,
@@ -813,11 +818,18 @@ class VideoDownloader:
                 "proxy": account.proxy,
                 "totp_secret": account.totp_secret,
             }
+        public = action in {"fast", "public"}
         try:
-            return await instagram_isolated_worker.run_isolated_instagram_operation(
-                payload,
-                timeout_seconds=float(settings.INSTAGRAM_PROVIDER_TIMEOUT_SECONDS),
-            )
+            with public_instagram_request() if public else nullcontext():
+                if not settings.INSTAGRAM_ISOLATED_WORKERS_ENABLED:
+                    return await self._run_instagram_sync(operation, **timeout_callbacks)
+                return await instagram_isolated_worker.run_isolated_instagram_operation(
+                    payload,
+                    timeout_seconds=float(settings.INSTAGRAM_PROVIDER_TIMEOUT_SECONDS),
+                )
+        except InstagramPublicRateLimit:
+            self.last_provider_metrics.failure_class = "provider_rate_limited"
+            raise
         except InstagramProviderTimeoutError:
             self.last_provider_metrics.failure_class = "provider_timeout"
             raise

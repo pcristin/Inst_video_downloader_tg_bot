@@ -46,6 +46,7 @@ from .inline_delivery import (
 )
 from .job_manager import JobManager, SharedJob
 from .job_states import FailureDetails, FailureStage, classify_failure
+from .instagram_rate_limit import InstagramPublicRateLimit
 from .request_parser import ParsedRequestLink, RequestParser
 from .state_store import CachedMediaEntry, StateStore
 from .telegram.caption_actions import full_caption_callback
@@ -1703,7 +1704,8 @@ class TelegramBot:
                 failure_stage == "inline_edit"
                 and is_ambiguous_telegram_delivery_error(exc)
             )
-            retryable = (
+            limited = failure_stage == "download" and isinstance(exc, InstagramPublicRateLimit)
+            retryable = (limited and one_time_payment_id is None) or (
                 failure_stage == "storage_upload"
                 and is_retriable_telegram_delivery_error(exc)
             ) or (
@@ -1735,13 +1737,17 @@ class TelegramBot:
                     )
                 return
 
+            limit_text = (
+                ChaosText.failure(classify_failure(exc, stage=FailureStage.ACQUISITION), language_code="en")
+                if limited else None
+            )
             if retryable:
                 if inline_message_id is not None:
                     await self._safe_edit_inline_text(
                         context,
                         inline_message_id=inline_message_id,
                         text=self._inline_failure_text(
-                            ChaosText.inline_delivery_retryable("en"), session_token
+                            limit_text or ChaosText.inline_delivery_retryable("en"), session_token
                         ),
                         reply_markup=inline_retry_keyboard(
                             session_token, language_code="en"
@@ -1763,7 +1769,7 @@ class TelegramBot:
                     context,
                     inline_message_id=inline_message_id,
                     text=self._inline_failure_text(
-                        ChaosText.inline_delivery_failed(), session_token
+                        limit_text or ChaosText.inline_delivery_failed(), session_token
                     ),
                     reply_markup=None,
                 )
@@ -1853,6 +1859,8 @@ class TelegramBot:
         error: Exception, *, failure_stage: str
     ) -> str:
         if failure_stage == "download":
+            if isinstance(error, InstagramPublicRateLimit):
+                return "provider_rate_limited"
             return "download_failed"
         if failure_stage == "preflight":
             return "inline_delivery_failed"

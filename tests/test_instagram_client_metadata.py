@@ -5,6 +5,7 @@ import types
 from pathlib import Path
 
 import pytest
+from instagrapi.exceptions import AccountSuspended
 
 from src.instagram_video_bot.config.settings import settings
 
@@ -14,6 +15,27 @@ from src.instagram_video_bot.services.instagram_client import (
     InstagramDownloadResult,
     PublicYtdlpSource,
 )
+
+
+@pytest.mark.parametrize("stage", ["validation", "media"])
+def test_suspension_stops_session_recovery_and_media_fallback(stage):
+    class Suspended:
+        def get_timeline_feed(self):
+            raise AccountSuspended("challenge_required")
+
+        def private_request(self, endpoint):
+            raise AccountSuspended("challenge_required")
+
+    client = object.__new__(InstagramClient)
+    client.username = "test"
+    client.client = Suspended()
+    client._load_session_into_client = lambda: {"session": True}
+    client._perform_login = lambda: pytest.fail("suspensions must not prompt a fresh login")
+    with pytest.raises(InstagramAuthError, match="^account_suspended$"):
+        if stage == "validation":
+            client.login()
+        else:
+            client._get_media_dict_raw(123)
 
 
 class _FailingMediaAPIClient:
@@ -572,7 +594,7 @@ def test_public_ytdlp_media_downloads_video_and_thumbnail_entries(monkeypatch, t
         "extractor_retries": 0,
         "quiet": True,
         "skip_download": True,
-        "ignoreerrors": True,
+        "ignoreerrors": False,
         "ignore_no_formats_error": True,
         "noplaylist": False,
     }

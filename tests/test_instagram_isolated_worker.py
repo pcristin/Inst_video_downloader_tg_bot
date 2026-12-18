@@ -36,6 +36,16 @@ def test_worker_result_round_trips_media_paths(tmp_path):
     assert isinstance(decoded.media_items[0].file_path, Path)
 
 
+def test_worker_preserves_raw_account_suspension_without_remote_details():
+    from src.instagram_video_bot.services.instagram_client import InstagramAuthError
+
+    error = worker.decode_error(
+        {"error_type": "AccountSuspended", "message": "challenge_required private details"}
+    )
+    assert isinstance(error, InstagramAuthError)
+    assert str(error) == "account_suspended"
+
+
 def test_fast_extractor_failure_preserves_telemetry(monkeypatch, tmp_path):
     result_path = tmp_path / "worker-result.json"
     failure = InstagramFastExtractorError("fast_path_budget_exhausted")

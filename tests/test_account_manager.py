@@ -383,6 +383,35 @@ def test_hard_account_failure_quarantines_immediately(monkeypatch, tmp_path: Pat
     assert saved_account["ban_reason"] == "replacement_required:manual_verification"
 
 
+def test_suspension_survives_restart_and_cooldown(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    roster = tmp_path / "accounts.txt"
+    state = tmp_path / "state.json"
+    _write_accounts(roster, "suspended", "available")
+    manager = AccountManager(roster, state)
+    account = manager.accounts[0]
+    manager.record_account_failure(account, "account_suspended")
+    assert account.ban_reason == "replacement_required:account_suspended"
+
+    restarted = AccountManager(roster, state)
+    restarted.reset_old_banned_accounts(hours=0)
+    assert [a.username for a in restarted.get_available_accounts()] == ["available"]
+
+
+def test_account_setup_keeps_a_confirmed_suspension_out_of_rotation(monkeypatch, tmp_path):
+    from src.instagram_video_bot.services.instagram_client import InstagramAuthError, InstagramClient
+
+    def suspended(self):
+        raise InstagramAuthError("account_suspended")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(InstagramClient, "login", suspended)
+    _write_accounts(tmp_path / "accounts.txt", "suspended")
+    manager = AccountManager()
+    assert not manager.setup_account(manager.accounts[0])
+    assert manager.accounts[0].ban_reason == "replacement_required:account_suspended"
+
+
 def test_rate_limit_failure_quarantines_temporarily(monkeypatch, tmp_path: Path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(account_manager_module.settings, "ACCOUNT_FAILURE_THRESHOLD", 3)

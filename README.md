@@ -310,6 +310,7 @@ PROXY_PASSWORD=proxy_pass
 IG_FAST_METHOD_ENABLED=true
 IG_FAST_TIMEOUT_CONNECT=10
 IG_FAST_TIMEOUT_READ=45
+IG_PUBLIC_RATE_LIMIT_COOLDOWN_SECONDS=300
 INSTAGRAM_ISOLATED_WORKERS_ENABLED=true
 INSTAGRAM_PROVIDER_TIMEOUT_SECONDS=180
 LOG_LEVEL=INFO
@@ -336,8 +337,12 @@ Every managed account needs a password and a non-empty `totp_secret`. Empty thir
 
 ### Account Auto-Quarantine
 
-The bot tracks sequential failures for each managed Instagram account in `accounts_state.json`.
-When an account reaches `ACCOUNT_FAILURE_THRESHOLD` sequential auth/download failures, it is removed from the usable rotation by state, not deleted from `accounts.txt`.
+The bot tracks sequential failures in `accounts_state.json`. Docker Compose
+stores this file under `account-state/` on the host. The bot removes an
+account from rotation after `ACCOUNT_FAILURE_THRESHOLD` consecutive failures.
+A confirmed Instagram suspension immediately sets
+`replacement_required:account_suspended`. This survives restarts and timed
+resets. The roster and saved session stay intact.
 A successful account use resets its sequential failure counter.
 
 If usable accounts drop below `ACCOUNT_LOW_WATERMARK`, the bot sends an English DM alert to `BOT_OWNER_USER_ID`.
@@ -392,8 +397,8 @@ passing when upgrading yt-dlp, since this extension uses its extractor API.
 | Issue | Solution |
 |-------|----------|
 | Authentication failed | Verify `.env` credentials, then run `make accounts-setup` or `uv run python manage_accounts.py setup` |
-| Rate limit reached | `make accounts-rotate` or, after cooldown, `make accounts-reset-old HOURS=24` |
-| No available accounts | `make accounts-status` → `make accounts-reset` |
+| Public Instagram rate limit | Wait for the shared cooldown. Saved sessions remain eligible. |
+| No available accounts | Check the active account state and restore or replace suspended accounts before reactivation. |
 | Container won't start | Check `.env` file and `make logs` |
 | Video download fails | Verify Instagram URL format |
 
@@ -442,6 +447,12 @@ account still uses auth-first ordering.
 This policy requires isolated workers; legacy thread mode retains the previous
 provider order. Set `INSTAGRAM_AUTH_FIRST_ENABLED=false` to restore the previous
 order, or tune `INSTAGRAM_AUTH_FIRST_TIMEOUT_SECONDS` to change the attempt budget.
+
+When Instagram returns HTTP 429 on a public download, the fast extractor and
+public yt-dlp fallback pause together. The bot honors `Retry-After` and uses
+`IG_PUBLIC_RATE_LIMIT_COOLDOWN_SECONDS` (default 300) when no usable delay
+is supplied. The next public request after that delay tests recovery. The
+cooldown lives in the bot process and leaves account health unchanged.
 
 Authenticated sources may be lower resolution than the highest-resolution
 public source. In the live canaries, ready-to-send 720×1280 H.264/AAC avoided

@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 from instagrapi.exceptions import (
+    AccountSuspended,
     BadPassword,
     ChallengeRequired,
     FeedbackRequired,
@@ -237,6 +238,7 @@ def test_photo_constraints_reject_entire_album(source_env, width, height, length
     [
         (LoginRequired, "auth_challenge"),
         (ChallengeRequired, "auth_challenge"),
+        (AccountSuspended, "account_suspended"),
         (BadPassword, "invalid username or password"),
         (PleaseWaitFewMinutes, "rate_limited"),
         (FeedbackRequired, "rate_limited"),

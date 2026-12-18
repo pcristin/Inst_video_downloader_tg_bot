@@ -104,6 +104,52 @@ async def test_failed_priority_tries_public_paths_without_second_account_round(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_action", ["fast", "public"])
+async def test_public_cooldown_is_shared_but_allows_saved_sessions(
+    setup_policy, monkeypatch, tmp_path, blocked_action
+):
+    from src.instagram_video_bot.services import instagram_rate_limit as limits
+
+    downloader, manager, _ = setup_policy
+    now = 1000
+    monkeypatch.setattr(limits, "time", SimpleNamespace(monotonic=lambda: now))
+    actions = []
+    saved_ok = False
+    url = "https://www.instagram.com/reel/Example/"
+
+    async def worker(payload, **kwargs):
+        action = payload["action"]
+        actions.append(action)
+        if action == "saved_session" and saved_ok:
+            return VideoInfo(tmp_path / "saved.mp4", "saved")
+        if action == blocked_action:
+            if now >= 1721:
+                return VideoInfo(tmp_path / "public.mp4", "public")
+            raise limits.InstagramPublicRateLimit(721)
+        raise DownloadError("miss")
+
+    monkeypatch.setattr(module.instagram_isolated_worker, "run_isolated_instagram_operation", worker)
+    monkeypatch.setattr(VideoDownloader, "_apply_instagram_throttle", downloader._apply_instagram_throttle)
+    with pytest.raises(limits.InstagramPublicRateLimit):
+        await downloader._acquire_instagram_media(url, tmp_path)
+    assert actions == ["saved_session", "fast"] + (["public"] if blocked_action == "public" else [])
+    assert downloader.last_provider_metrics.failure_class == "provider_rate_limited"
+    actions.clear()
+
+    now = 1720
+    with pytest.raises(limits.InstagramPublicRateLimit):
+        await VideoDownloader()._acquire_instagram_media(url, tmp_path)
+    saved_ok = True
+    assert (await VideoDownloader()._acquire_instagram_media(url, tmp_path)).title == "saved"
+    assert actions == ["saved_session", "saved_session"]
+    assert not manager.failures
+
+    now = 1721
+    saved_ok = False
+    assert (await VideoDownloader()._acquire_instagram_media(url, tmp_path)).title == "public"
+
+
+@pytest.mark.asyncio
 async def test_priority_timeout_releases_and_removes_partial_then_falls_back(
     setup_policy, monkeypatch, tmp_path
 ):
@@ -343,6 +389,7 @@ async def test_auth_failure_records_existing_quarantine_reason(
         ("requests", None),
         ("unexpected", None),
         ("login_required", "auth_challenge"),
+        ("suspended", "account_suspended"),
         ("rate_limited", "rate_limited"),
     ],
 )
@@ -351,6 +398,7 @@ async def test_saved_validation_preserves_account_failure_policy_across_worker_b
 ):
     import requests
     from instagrapi.exceptions import (
+        AccountSuspended,
         ClientConnectionError,
         LoginRequired,
         PleaseWaitFewMinutes,
@@ -363,6 +411,7 @@ async def test_saved_validation_preserves_account_failure_policy_across_worker_b
         "requests": requests.RequestException("connection interrupted"),
         "unexpected": RuntimeError("unexpected validation transport failure"),
         "login_required": LoginRequired("login_required"),
+        "suspended": AccountSuspended("challenge_required"),
         "rate_limited": PleaseWaitFewMinutes("Please wait a few minutes"),
     }
 

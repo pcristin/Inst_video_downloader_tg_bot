@@ -14,16 +14,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
-from instagrapi.exceptions import (
-    BadPassword,
-    ChallengeRequired,
-    FeedbackRequired,
-    LoginRequired,
-    PleaseWaitFewMinutes,
-)
 
 from .download_models import DownloadError, MediaItem, VideoInfo
-from .instagram_client import InstagramAuthError, InstagramClient
+from .instagram_client import InstagramClient, translate_session_errors
 
 
 def _ineligible() -> DownloadError:
@@ -166,15 +159,9 @@ def extract_direct_sources(account, url: str, output_dir: Path) -> VideoInfo:
             raise DownloadError("saved_session_unavailable")
     except (OSError, ValueError, TypeError):
         raise DownloadError("saved_session_unavailable") from None
-    try:
+    with translate_session_errors():
         pk = client.media_pk_from_url(url)
         response = client.private_request(f"media/{pk}/info/")
-    except (PleaseWaitFewMinutes, FeedbackRequired) as error:
-        raise InstagramAuthError("rate_limited") from error
-    except (LoginRequired, ChallengeRequired) as error:
-        raise InstagramAuthError("auth_challenge") from error
-    except BadPassword as error:
-        raise InstagramAuthError("invalid username or password") from error
     if (
         not isinstance(response, dict)
         or not isinstance(response.get("items"), list)

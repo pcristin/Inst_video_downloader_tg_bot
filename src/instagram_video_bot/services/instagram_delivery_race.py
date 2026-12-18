@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 from ..config.settings import settings
 from .download_models import DownloadError
+from .instagram_rate_limit import InstagramPublicRateLimit
 from . import video_downloader as providers
 
 logger = logging.getLogger(__name__)
@@ -53,10 +54,15 @@ async def first_success(candidates, *, after_cleanup=None):
                 except asyncio.CancelledError:
                     continue
                 except Exception as error:
-                    last_error = error
+                    # The other branch may only report that public recovery
+                    # was already claimed. Keep the actionable provider error.
+                    if not isinstance(last_error, InstagramPublicRateLimit):
+                        last_error = error
                     continue
                 winner = tasks[task]
                 return winner, result
+        if isinstance(last_error, InstagramPublicRateLimit):
+            raise last_error
         raise DownloadError("No media preparation candidate succeeded") from last_error
     finally:
         for task in tasks:
@@ -339,7 +345,7 @@ async def prepare_instagram_delivery(
             },
         )
         return info
-    except BaseException:
+    except BaseException as error:
         if handed_off:
             # Both candidates have drained before a failed race propagates.
             # Preserve the baseline provider diagnosis for request metrics.
@@ -349,6 +355,8 @@ async def prepare_instagram_delivery(
                 preparation_durations_ms.values(), default=0
             )
             downloader.last_provider_metrics = local_downloader.last_provider_metrics
+            if isinstance(error, InstagramPublicRateLimit):
+                downloader.last_provider_metrics.failure_class = "provider_rate_limited"
             downloader.last_account_health_event = (
                 local_downloader.last_account_health_event
                 if on_account_health is None

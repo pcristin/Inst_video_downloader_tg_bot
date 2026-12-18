@@ -397,6 +397,7 @@ class AccountManager:
         """Return true when an account should be quarantined after one failure."""
         text = reason.lower()
         hard_tokens = (
+            "account_suspended",
             "auth_challenge",
             "challenge_required",
             "manual_verification",
@@ -571,7 +572,9 @@ class AccountManager:
             )
             
             # Handle specific Instagram errors
-            if 'challenge_required' in error_str:
+            if error_str == "account_suspended":
+                self.record_account_failure(account, "account_suspended")
+            elif 'challenge_required' in error_str:
                 logger.warning("Account requires challenge; marking unavailable")
                 self._mark_account_temporarily_unavailable(account, "challenge_required")
             elif 'login_required' in error_str or 'authentication' in error_str:

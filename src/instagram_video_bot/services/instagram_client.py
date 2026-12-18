@@ -7,6 +7,7 @@ import tempfile
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Optional
@@ -15,6 +16,7 @@ from urllib.parse import urlparse
 import requests
 from instagrapi import Client
 from instagrapi.exceptions import (
+    AccountSuspended,
     BadPassword,
     ChallengeRequired,
     ClientError,
@@ -24,12 +26,28 @@ from instagrapi.exceptions import (
 )
 
 from ..config.settings import settings
+from .instagram_rate_limit import InstagramPublicRateLimit
 
 logger = logging.getLogger(__name__)
 
 
 class InstagramAuthError(Exception):
     """Raised when Instagram authentication/challenge errors are detected."""
+
+
+@contextmanager
+def translate_session_errors():
+    """Share explicit account rejections across the two saved-session paths."""
+    try:
+        yield
+    except AccountSuspended as error:
+        raise InstagramAuthError("account_suspended") from error
+    except (PleaseWaitFewMinutes, FeedbackRequired) as error:
+        raise InstagramAuthError("rate_limited") from error
+    except (LoginRequired, ChallengeRequired) as error:
+        raise InstagramAuthError("auth_challenge") from error
+    except BadPassword as error:
+        raise InstagramAuthError("invalid username or password") from error
 
 
 @dataclass
@@ -182,6 +200,8 @@ class InstagramClient:
                 logger.info(f"Login successful, session saved to {self.session_file}")
                 return True
 
+        except AccountSuspended as error:
+            raise InstagramAuthError("account_suspended") from error
         except BadPassword:
             logger.error("Invalid username or password")
         except ChallengeRequired as e:
@@ -211,15 +231,30 @@ class InstagramClient:
         try:
             from yt_dlp import YoutubeDL
 
+            class PublicYoutubeDL(YoutubeDL):
+                def urlopen(self, request):
+                    # Intercept 429 before yt-dlp drops the headers or tries
+                    # another endpoint for a non-fatal metadata request.
+                    from yt_dlp.networking.exceptions import HTTPError
+
+                    try:
+                        return super().urlopen(request)
+                    except HTTPError as error:
+                        if error.status != 429:
+                            raise
+                        retry_after = error.response.headers.get("Retry-After")
+                        error.close()
+                        raise InstagramPublicRateLimit(retry_after) from None
+
             extraction_started = time.monotonic()
-            with YoutubeDL(
+            with PublicYoutubeDL(
                 {
                     "socket_timeout": settings.IG_PUBLIC_METADATA_TIMEOUT_SECONDS,
                     "retries": 0,
                     "extractor_retries": 0,
                     "quiet": True,
                     "skip_download": True,
-                    "ignoreerrors": True,
+                    "ignoreerrors": False,
                     "ignore_no_formats_error": True,
                     "noplaylist": False,
                 }
@@ -273,7 +308,11 @@ class InstagramClient:
                 provider_extraction_ms=extraction_ms,
                 provider_download_ms=int((time.monotonic() - download_started) * 1000),
             )
+        except InstagramPublicRateLimit:
+            raise
         except Exception as error:
+            if "exceeded the rate-limit for accessing posts anonymously" in str(error):
+                raise InstagramPublicRateLimit() from None
             logger.info(
                 "Public yt-dlp extraction failed",
                 extra={"error_class": error.__class__.__name__},
@@ -294,6 +333,8 @@ class InstagramClient:
         if settings.IG_PUBLIC_MAX_SOURCE_BYTES > 0:
             max_bytes = min(max_bytes, settings.IG_PUBLIC_MAX_SOURCE_BYTES)
         try:
+            if getattr(response, "status_code", None) == 429:
+                raise InstagramPublicRateLimit(response.headers.get("Retry-After"))
             response.raise_for_status()
             content_length = response.headers.get("Content-Length")
             if content_length:
@@ -922,6 +963,8 @@ class InstagramClient:
                 if items:
                     return items[0]
             return None
+        except AccountSuspended as error:
+            raise InstagramAuthError("account_suspended") from error
         except AttributeError as e:
             logger.warning(f"Raw media dict unavailable: {e}")
             return None
@@ -1475,6 +1518,8 @@ class InstagramClient:
         try:
             self.client.get_timeline_feed()
             return True
+        except AccountSuspended:
+            raise
         except LoginRequired:
             return False
         except PleaseWaitFewMinutes as exc:
