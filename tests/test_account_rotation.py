@@ -8,13 +8,15 @@ import instagrapi
 import rotate_accounts
 from src.instagram_video_bot.utils.account_manager import AccountManager
 
-SEED = "JBSWY3DPEHPK3PXP"
+SEED = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 SESSION = {"cookies": {"sessionid": "example-session", "ds_user_id": "123"}}
 
 
 def test_candidates_accept_tab_or_pipe_and_normalize_totp(tmp_path):
     path = tmp_path / "candidates.txt"
-    path.write_text(f"first\tpw1\tJBSW Y3DP EHPK 3PXP\nsecond|pw2|{SEED}\n")
+    path.write_text(
+        f"first\tpw1\tJBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP\nsecond|pw2|{SEED}\n"
+    )
 
     accounts = rotate_accounts.read_candidates(path)
 
