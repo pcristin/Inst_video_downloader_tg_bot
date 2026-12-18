@@ -214,6 +214,20 @@ uv run pytest -q
 uv run pytest tests/test_video_downloader.py -q
 ```
 
+### Weekly compatibility tests
+
+The deployment host runs `inst-video-dependency-check.timer` every Monday
+at 04:17 UTC. The units in `scripts/systemd/` expect the repository at
+`%h/Inst_video_downloader_tg_bot` for the service user. Check the last run
+with `journalctl -u inst-video-dependency-check.service -n 100`.
+
+Run `bash scripts/check_dependencies.sh locked` to test the committed lockfile.
+Use `bash scripts/check_dependencies.sh latest` to list available updates and
+test the newest compatible runtime wheels with the pinned development tools.
+Both commands use the current Git commit and Docker. The tests run offline
+with FFmpeg, without access to production data. The check leaves the lockfile
+and running bot unchanged.
+
 ### Test Structure
 
 ```
@@ -345,8 +359,25 @@ A confirmed Instagram suspension immediately sets
 resets. The roster and saved session stay intact.
 A successful account use resets its sequential failure counter.
 
-If usable accounts drop below `ACCOUNT_LOW_WATERMARK`, the bot sends an English DM alert to `BOT_OWNER_USER_ID`.
-Alerts are rate-limited by `ACCOUNT_ALERT_COOLDOWN_SECONDS` to avoid spam during outage bursts.
+At or below `ACCOUNT_LOW_WATERMARK` (default 3), the bot admits one Instagram
+download at a time across chat and inline. Waiting requests hold no account
+lease or global worker slot. Local normalization and other providers keep
+their own capacity. Two parallel candidates require more than the watermark
+in ready saved sessions. Setting the watermark to zero disables these controls
+and low-pool warnings.
+
+The bot checks the account pool and recent Instagram results at startup and
+once a minute. It warns `BOT_OWNER_USER_ID` when accounts run low, with a
+separate warning if none remain. The default failure alert requires at least
+five completed or failed requests over 24 hours and a failure rate of 30% or
+higher. It counts chat jobs once and includes inline deliveries and failures
+at the download stage. Telegram delivery failures and unselected inline
+results are excluded. Adjust `INSTAGRAM_FAILURE_ALERT_MIN_REQUESTS`,
+`INSTAGRAM_FAILURE_ALERT_WINDOW_HOURS` and `INSTAGRAM_FAILURE_ALERT_RATE`.
+Set the rate to zero to disable failure alerts. The cooldown for each warning
+type is `ACCOUNT_ALERT_COOLDOWN_SECONDS` (default 3600). SQLite stores the last
+successful warning time across restarts. A rate warning requires a new failure
+before it can repeat.
 
 Initialize sessions after creating `accounts.txt`:
 ```bash

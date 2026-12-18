@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly dependency compatibility tests for the Telegram video bot
+
+[Timer]
+OnCalendar=Mon *-*-* 04:17:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

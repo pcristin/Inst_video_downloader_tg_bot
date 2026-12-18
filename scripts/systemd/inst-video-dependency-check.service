@@ -1,0 +1,16 @@
+[Unit]
+Description=Test compatible dependency updates for the Telegram video bot
+Requires=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Inst_video_downloader_tg_bot
+ExecStart=/bin/bash scripts/check_dependencies.sh latest
+TimeoutStartSec=30min
+Environment=DOCKER_CONFIG=/tmp/docker-config
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectSystem=strict
+Nice=10
