@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 from ..config.settings import settings
 from ..utils.account_manager import get_account_manager
 from . import instagram_isolated_worker
-from .execution_limits import get_global_execution_semaphore
+from .execution_limits import get_global_execution_semaphore, instagram_acquisition_gate
 from .download_models import (
     AuthenticationError,
     DownloadError,
@@ -238,7 +238,8 @@ class VideoDownloader:
             async with asyncio.timeout(
                 max(0.1, settings.INSTAGRAM_ACQUISITION_TIMEOUT_SECONDS)
             ):
-                result = await self._acquire_instagram_media(url, output_dir)
+                async with instagram_acquisition_gate():
+                    result = await self._acquire_instagram_media(url, output_dir)
         except TimeoutError as error:
             self.last_provider_metrics.failure_class = "provider_timeout"
             raise InstagramProviderTimeoutError(

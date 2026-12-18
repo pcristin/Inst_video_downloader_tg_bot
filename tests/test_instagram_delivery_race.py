@@ -283,6 +283,7 @@ def test_failed_second_reservation_returns_first_account(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from src.instagram_video_bot.services import instagram_delivery_race as race
 
+    monkeypatch.setattr(race.settings, "ACCOUNT_LOW_WATERMARK", 1)
     session = tmp_path / "session"
     session.touch()
     account = SimpleNamespace(username="one", session_file=session)

@@ -127,7 +127,8 @@ def _reserve_accounts():
         for a in manager.get_available_accounts()
         if not a.session_file or not Path(a.session_file).is_file()
     }
-    if manager.get_leasable_account_count(excluded_usernames=excluded) < 2:
+    ready = manager.get_leasable_account_count(excluded_usernames=excluded)
+    if ready < 2 or ready <= settings.ACCOUNT_LOW_WATERMARK:
         return None
     first = manager.acquire_account(excluded_usernames=excluded)
     if first is None:

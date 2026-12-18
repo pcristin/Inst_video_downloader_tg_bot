@@ -227,6 +227,10 @@ def initialize_state_schema(conn: sqlite3.Connection) -> None:
             ON recent_results (chat_id, normalized_url);
         CREATE INDEX IF NOT EXISTS idx_perf_chat_finished
             ON performance_metrics (chat_id, finished_at);
+        CREATE INDEX IF NOT EXISTS idx_perf_provider_finished
+            ON performance_metrics (provider, finished_at);
+        CREATE INDEX IF NOT EXISTS idx_inline_provider_updated
+            ON inline_sessions (provider, updated_at);
         CREATE INDEX IF NOT EXISTS idx_delivery_attempts_job_created
             ON delivery_attempts (job_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_user_notifications_key_status

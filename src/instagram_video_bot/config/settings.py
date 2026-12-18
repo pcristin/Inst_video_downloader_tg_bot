@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     ACCOUNT_FAILURE_THRESHOLD: int = 2
     ACCOUNT_LOW_WATERMARK: int = 3
     ACCOUNT_ALERT_COOLDOWN_SECONDS: int = 60 * 60
+    INSTAGRAM_FAILURE_ALERT_WINDOW_HOURS: int = Field(default=24, ge=1)
+    INSTAGRAM_FAILURE_ALERT_MIN_REQUESTS: int = Field(default=5, ge=1)
+    INSTAGRAM_FAILURE_ALERT_RATE: float = Field(default=0.30, ge=0, le=1)
 
     # Instagram credentials
     IG_USERNAME: str = ""

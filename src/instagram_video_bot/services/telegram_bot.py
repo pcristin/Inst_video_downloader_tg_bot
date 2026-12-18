@@ -47,6 +47,7 @@ from .inline_delivery import (
 from .job_manager import JobManager, SharedJob
 from .job_states import FailureDetails, FailureStage, classify_failure
 from .instagram_rate_limit import InstagramPublicRateLimit
+from .instagram_health import InstagramHealthMonitor
 from .request_parser import ParsedRequestLink, RequestParser
 from .state_store import CachedMediaEntry, StateStore
 from .telegram.caption_actions import full_caption_callback
@@ -131,6 +132,7 @@ class TelegramBot:
     def __init__(self, state_store: StateStore | None = None):
         self.application: Optional[Application] = None
         self.state_store = state_store or StateStore()
+        self.instagram_health = InstagramHealthMonitor(self.state_store)
         self.media_sender = TelegramMediaSender(self.state_store)
         media_storage_chat_id = settings.TELEGRAM_MEDIA_STORAGE_CHAT_ID
         if media_storage_chat_id is None:
@@ -2957,12 +2959,7 @@ class TelegramBot:
             f"Last removed account: {event.username}.\n"
             f"Reason: {event.reason} after {event.consecutive_failures} sequential failures."
         )
-        try:
-            await context.bot.send_message(
-                chat_id=settings.BOT_OWNER_USER_ID, text=text
-            )
-        except TelegramError as exc:
-            logger.warning("Failed to send low account pool owner alert: %s", exc)
+        await self.instagram_health.notify_pool(context.bot, event.available_accounts, text)
 
     def _cleanup_request_task(self, request_id: str) -> None:
         self.active_request_tasks.pop(request_id, None)

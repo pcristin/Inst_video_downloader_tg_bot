@@ -91,10 +91,15 @@ def _configure_post_init(builder: Any, bot: Any) -> Any:
     )
 
     post_deploy_task: asyncio.Task[None] | None = None
+    health_task: asyncio.Task[None] | None = None
 
     async def _post_init(application: Application) -> None:
-        nonlocal post_deploy_task
+        nonlocal post_deploy_task, health_task
         await _diagnose_group_privacy(application.bot)
+        if settings.BOT_OWNER_USER_ID is not None and not settings.BOT_LEGACY_REDIRECT_MODE:
+            health_task = asyncio.create_task(
+                bot.instagram_health.run(application.bot), name="instagram-health"
+            )
         if has_inline_post_init or has_migration_post_init:
             post_deploy_task = asyncio.create_task(
                 _run_post_deploy_tasks_safely(application),
@@ -102,8 +107,12 @@ def _configure_post_init(builder: Any, bot: Any) -> Any:
             )
 
     async def _post_stop(_application: Application) -> None:
-        nonlocal post_deploy_task
+        nonlocal post_deploy_task, health_task
         from .instagram_delivery_race import drain_race_cleanup
+        if health_task is not None:
+            health_task.cancel()
+            await asyncio.gather(health_task, return_exceptions=True)
+            health_task = None
         if post_deploy_task is not None:
             if not post_deploy_task.done():
                 post_deploy_task.cancel()

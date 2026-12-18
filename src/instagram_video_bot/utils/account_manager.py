@@ -514,12 +514,12 @@ class AccountManager:
             self._save_state()
 
     def should_alert_low_pool(self) -> bool:
-        """Return true when the available account pool is below watermark and cooldown elapsed."""
+        """Alert at or below the watermark once the cooldown has elapsed."""
         with self._lock:
             low_watermark = settings.ACCOUNT_LOW_WATERMARK
             if low_watermark <= 0:
                 return False
-            if len(self.get_available_accounts()) >= low_watermark:
+            if len(self.get_available_accounts()) > low_watermark:
                 return False
 
             now = datetime.now()
@@ -738,6 +738,15 @@ class AccountManager:
 
 # Global instance
 _account_manager: Optional[AccountManager] = None
+
+
+def account_pool_counts() -> tuple[int, int] | None:
+    """Inspect the startup roster without loading credentials on public requests."""
+    manager = _account_manager
+    if manager is None:
+        return None
+    return manager.get_eligible_account_count(), len(manager.accounts)
+
 
 def get_account_manager() -> Optional[AccountManager]:
     """Get or create the global account manager instance."""

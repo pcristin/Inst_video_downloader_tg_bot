@@ -250,6 +250,48 @@ class StateStore:
                 ).fetchone()
         return int(row["count"] or 0)
 
+    def instagram_download_health(self, window_hours: int) -> tuple[int, int, str | None]:
+        """Count final chat jobs and chosen inline results, excluding delivery errors."""
+        since = (_utc_now() - timedelta(hours=window_hours)).isoformat()
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS total, COUNT(failure_at) AS failures,
+                       MAX(failure_at) AS last_failure
+                FROM (
+                    SELECT CASE WHEN status = 'failed' THEN finished_at END AS failure_at
+                    FROM performance_metrics
+                    WHERE provider = 'instagram' AND finished_at >= ?
+                      AND status IN ('completed', 'failed')
+                      AND (delivery_status IS NULL OR delivery_status = 'delivered')
+                    UNION ALL
+                    SELECT CASE WHEN status = 'failed' THEN updated_at END
+                    FROM inline_sessions
+                    WHERE provider = 'instagram' AND updated_at >= ?
+                      AND (status = 'delivered' OR
+                           (status = 'failed' AND failure_stage = 'download'))
+                )
+                """,
+                (since, since),
+            ).fetchone()
+        return row["total"], row["failures"], row["last_failure"]
+
+    def health_alert_due(
+        self, key: str, owner: int, cooldown: int, latest_failure: str | None
+    ) -> bool:
+        """Suppress duplicate owner warnings even after a restart."""
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT updated_at FROM user_notifications
+                   WHERE notification_key = ? AND user_id = ? AND status = 'sent'""",
+                (key, owner),
+            ).fetchone()
+        if row is None:
+            return True
+        sent = row["updated_at"]
+        cutoff = (_utc_now() - timedelta(seconds=max(0, cooldown))).isoformat()
+        return sent <= cutoff and (latest_failure is None or latest_failure > sent)
+
     def get_recent_provider_timeout_count(
         self,
         *,
