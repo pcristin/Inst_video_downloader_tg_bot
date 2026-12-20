@@ -15,6 +15,7 @@ from src.instagram_video_bot.services.telegram_media_sender import TelegramMedia
 def setup_delivery():
     sender = TelegramMediaSender(Mock())
     bot = SimpleNamespace(
+        do_api_request=AsyncMock(side_effect=BadRequest("Rich messages unavailable")),
         send_message=AsyncMock(),
         send_photo=AsyncMock(return_value=None),
         send_video=AsyncMock(return_value=None),
@@ -33,7 +34,9 @@ def setup_delivery():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("media_type", ["video", "photo"])
-async def test_full_caption_without_cached_media(monkeypatch, media_type):
+async def test_full_caption_without_cached_media_after_rich_rejection(
+    monkeypatch, media_type
+):
     monkeypatch.setattr(settings, "RESULT_CACHE_ENABLED", False)
     sender, request, context = setup_delivery()
     original = "😀<> &\n" * 1600
@@ -42,6 +45,7 @@ async def test_full_caption_without_cached_media(monkeypatch, media_type):
     await sender.send_media(
         context, request, VideoInfo(file_path, "", media_items=[item])
     )
+    context.bot.do_api_request.assert_awaited_once()
     sent = getattr(context.bot, f"send_{media_type}").await_args.kwargs
     rows = sent["reply_markup"].inline_keyboard
     if media_type == "video":
@@ -94,6 +98,33 @@ async def test_full_caption_without_cached_media(monkeypatch, media_type):
         m["entities"][0].length == len(m["text"].encode("utf-16-le")) // 2 <= 4096
         for m in messages
     )
+
+
+@pytest.mark.asyncio
+async def test_rich_photo_retains_largest_file_id_and_localized_expansion():
+    sender, request, context = setup_delivery()
+    context.bot.do_api_request.side_effect = None
+    context.bot.do_api_request.return_value = {
+        "rich_message": {
+            "blocks": [
+                {"type": "photo", "photo": [{"file_id": "small"}, {"file_id": "full"}]}
+            ]
+        }
+    }
+    path = Path("missing.jpg")
+    item = MediaItem(path, "photo", telegram_file_id="photo")
+    await sender.send_media(
+        context, request, VideoInfo(path, "я" * 1025, media_items=[item])
+    )
+    data = context.bot.do_api_request.await_args.kwargs["api_kwargs"]
+    photo, details = data["rich_message"]["blocks"]
+    assert photo == {"type": "photo", "photo": {"type": "photo", "media": "photo"}}
+    assert details["summary"] == "Развернуть описание"
+    assert data["reply_markup"] is None
+    sender.state_store.update_cached_telegram_file_ids.assert_called_once_with(
+        request.chat_id, request.normalized_url, ["full"]
+    )
+    context.bot.send_photo.assert_not_awaited()
 
 
 @pytest.mark.asyncio

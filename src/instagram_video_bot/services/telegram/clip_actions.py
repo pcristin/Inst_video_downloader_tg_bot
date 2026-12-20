@@ -27,6 +27,7 @@ from ..request_parser import RequestParser
 from ..telegram_media_files import effective_upload_limit_bytes, media_input
 from ..telegram_media_retry import is_ambiguous_telegram_delivery_error
 from ..video_downloader import VideoDownloader
+from .rich_media import rich_attachment
 
 if TYPE_CHECKING:
     from ..telegram_bot import TelegramBot
@@ -107,13 +108,17 @@ async def clip_callback(
         return
     item = _cached_video(bot, row)
     video = getattr(query.message, "video", None)
-    if item is None and video is None:
+    rich_video = (
+        rich_attachment(getattr(query.message, "api_kwargs", {}), "video") or {}
+    )
+    file_id = video.file_id if video else rich_video.get("file_id")
+    if item is None and not file_id:
         await query.answer(_expired(ru), show_alert=True)
         return
     await query.answer()
     duration = item.get("duration") if item else None
-    if not _valid_duration(duration) and video:
-        duration = video.duration
+    if not _valid_duration(duration):
+        duration = video.duration if video else rich_video.get("duration")
         if isinstance(duration, timedelta):
             duration = duration.total_seconds()
     if not _valid_duration(duration) and item:
@@ -158,7 +163,7 @@ async def clip_callback(
             request_id,
             duration,
             time.monotonic() + PROMPT_TTL_SECONDS,
-            video.file_id if video else None,
+            file_id,
         ),
     )
 

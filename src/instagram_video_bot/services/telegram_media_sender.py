@@ -15,7 +15,7 @@ from telegram import (
     InputMediaVideo,
     Message,
 )
-from telegram.error import BadRequest, TelegramError
+from telegram.error import BadRequest, EndPointNotFound, TelegramError
 from telegram.ext import ContextTypes
 
 from ..config.settings import settings
@@ -24,6 +24,12 @@ from .async_state import call_state
 from .rich_text import RichText, media_caption_rich_text
 from .state_store import StateStore
 from .telegram.caption_actions import FullCaptions
+from .telegram.rich_media import (
+    MAX_CAPTION_LENGTH,
+    description_source,
+    rich_attachment,
+    send_rich_media,
+)
 from .telegram_media_files import (
     cleanup_large_staged_files,
     cleanup_media_files,
@@ -56,7 +62,7 @@ class MediaRequestContext(Protocol):
 class TelegramMediaSender:
     """Send downloaded media to Telegram and persist reusable file IDs."""
 
-    MAX_MEDIA_CAPTION_LENGTH = 1024
+    MAX_MEDIA_CAPTION_LENGTH = MAX_CAPTION_LENGTH
     TELEGRAM_MEDIA_GROUP_LIMIT = 10
 
     def __init__(self, state_store: StateStore):
@@ -73,23 +79,21 @@ class TelegramMediaSender:
     ) -> None:
         """Send one media item or a multi-item album based on downloader result."""
         media_items = video_info.media_items
-        source_text = next(
-            (
-                text
-                for text in (
-                    video_info.title,
-                    video_info.description,
-                    *(item.caption for item in media_items),
-                )
-                if text and text.strip()
-            ),
-            "",
+        source_text = description_source(
+            video_info.title,
+            video_info.description,
+            *(item.caption for item in media_items),
         )
         caption = self.build_caption(source_text)
+        full_caption = (
+            source_text
+            if len(source_text.strip()) > self.MAX_MEDIA_CAPTION_LENGTH
+            else None
+        )
         caption_button = None
         if (
-            source_text
-            and caption.text != media_caption_rich_text(source_text.strip()).text
+            len(media_items) > 1
+            and full_caption
             and getattr(request_context, "user_id", None) is not None
         ):
             caption_button = self.full_captions.button(
@@ -111,7 +115,7 @@ class TelegramMediaSender:
                     caption,
                     fallback_to_local_on_rejected_file_id,
                     offer_video_actions=True,
-                    caption_button=caption_button,
+                    full_caption=full_caption,
                 )
             )
             self._mark_first_media_sent(request_context)
@@ -214,7 +218,7 @@ class TelegramMediaSender:
         caption: RichText | None,
         fallback_to_local_on_rejected_file_id: bool,
         offer_video_actions: bool = False,
-        caption_button: InlineKeyboardButton | None = None,
+        full_caption: str | None = None,
     ) -> str | None:
         rows: list[list[InlineKeyboardButton]] = []
         if (
@@ -243,8 +247,6 @@ class TelegramMediaSender:
                 )
             )
             rows.append(actions)
-        if caption_button:
-            rows.append([caption_button])
         markup = InlineKeyboardMarkup(rows) if rows else None
         if media_item.telegram_file_id:
             try:
@@ -255,6 +257,7 @@ class TelegramMediaSender:
                     caption,
                     media_item.telegram_file_id,
                     reply_markup=markup,
+                    full_caption=full_caption,
                 )
                 return self.extract_telegram_file_id(message, media_item.media_type)
             except BadRequest as exc:
@@ -273,7 +276,9 @@ class TelegramMediaSender:
 
         self.validate_media_files([media_item.file_path])
 
-        async def upload_local_media(**timeout_kwargs: float) -> Message:
+        async def upload_local_media(
+            **timeout_kwargs: float,
+        ) -> Message | dict[str, Any]:
             with media_input(
                 media_item.file_path,
                 local_mode=settings.TELEGRAM_LOCAL_MODE,
@@ -291,6 +296,7 @@ class TelegramMediaSender:
                     media_file,
                     timeout_kwargs=timeout_kwargs,
                     reply_markup=markup,
+                    full_caption=full_caption,
                 )
 
         message = await call_telegram_with_retries(
@@ -316,8 +322,44 @@ class TelegramMediaSender:
         *,
         timeout_kwargs: dict[str, float] | None = None,
         reply_markup: InlineKeyboardMarkup | None = None,
-    ) -> Message:
+        full_caption: str | None = None,
+    ) -> Message | dict[str, Any]:
         timeout_kwargs = timeout_kwargs or {}
+        if full_caption:
+            language = getattr(request_context, "language_code", "en")
+            try:
+                result = await send_rich_media(
+                    context.bot,
+                    chat_id=request_context.chat_id,
+                    message_id=request_context.original_message_id,
+                    media_type=media_item.media_type,
+                    media=media_value,
+                    description=full_caption,
+                    video_kwargs=self.telegram_video_kwargs(media_item),
+                    language_code=language,
+                    reply_markup=reply_markup,
+                    timeout_kwargs=timeout_kwargs,
+                )
+                if result is not None:
+                    return result
+            except (BadRequest, EndPointNotFound) as exc:
+                if self.is_rejected_telegram_file_id(exc):
+                    raise
+                logger.info("Telegram rejected rich media, using a regular caption")
+                # InputFile consumes cloud streams when building the request.
+                if not isinstance(media_value, (str, Path)):
+                    media_value.seek(0)
+
+            if getattr(request_context, "user_id", None) is not None:
+                button = self.full_captions.button(
+                    full_caption,
+                    request_context.chat_id,
+                    request_context.user_id,
+                    language,
+                )
+                rows = list(reply_markup.inline_keyboard) if reply_markup else []
+                reply_markup = InlineKeyboardMarkup([*rows, [button]])
+
         caption_entities = caption.entities if caption and caption.entities else None
         caption_text = caption.text if caption is not None else None
         if media_item.media_type == "video":
@@ -548,6 +590,9 @@ class TelegramMediaSender:
 
     @staticmethod
     def extract_telegram_file_id(message: Any, media_type: str) -> str | None:
+        if isinstance(message, dict):
+            media = rich_attachment(message, media_type)
+            return media.get("file_id") if media else None
         if media_type == "video":
             video = getattr(message, "video", None)
             return getattr(video, "file_id", None)
@@ -575,6 +620,8 @@ class TelegramMediaSender:
         rich_caption = media_caption_rich_text(caption)
         if len(rich_caption.text) <= cls.MAX_MEDIA_CAPTION_LENGTH:
             return rich_caption
+        if len(caption) <= cls.MAX_MEDIA_CAPTION_LENGTH:
+            return RichText(caption)
         truncated_text = (
             rich_caption.text[: cls.MAX_MEDIA_CAPTION_LENGTH - 3].rstrip() + "..."
         )

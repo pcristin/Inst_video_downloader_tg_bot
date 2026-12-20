@@ -42,6 +42,7 @@ from .inline_access import (
 from .inline_delivery import (
     InlineCachedMediaItem,
     build_inline_input_media,
+    build_inline_rich_message,
     upload_first_media_to_storage,
 )
 from .job_manager import JobManager, SharedJob
@@ -69,6 +70,7 @@ from .telegram.job_actions import (
 )
 from .telegram.request_context import RequestContext
 from .telegram.request_intake import TelegramRequestIntake
+from .telegram.rich_media import MAX_CAPTION_LENGTH, description_source
 from .telegram_cache import purge_expired_cache_files, video_info_from_cache
 from .telegram_inline_sessions import (
     inline_session_is_expired,
@@ -111,7 +113,7 @@ from .video_downloader import DownloadError, MediaItem, VideoDownloader, VideoIn
 logger = logging.getLogger(__name__)
 _REPLY_MARKUP_UNSET = object()
 _REPLY_MARKUP_UNSET = object()
-_INSTAGRAM_INLINE_MEDIA_CACHE_VERSION = "av2"
+_INSTAGRAM_INLINE_MEDIA_CACHE_VERSION = "av3"
 
 
 def _inline_media_cache_key(provider: str, normalized_url: str) -> str:
@@ -1536,6 +1538,57 @@ class TelegramBot:
         self.inline_delivery_tasks.pop(session_token, None)
         self._inline_delivery_session_tokens.discard(session_token)
 
+    async def _legacy_instagram_media(
+        self, session: dict[str, Any], cache_key: str
+    ) -> dict[str, Any] | None:
+        """Keep av2's normalized video ID and recover only shortened captions."""
+        url = session["normalized_url"]
+        cached = self.state_store.get_inline_cached_media(f"instagram:av2:{url}")
+        if not cached:
+            return None
+        item = cached["media_items"][0]
+        preview = item.get("caption") or ""
+        # av2 used rstrip() before adding the three dots.
+        if not preview.endswith("...") or len(preview) < MAX_CAPTION_LENGTH - 3:
+            return cached
+        token = session["session_token"]
+        if not self.state_store.advance_inline_delivery_stage(token, "download"):
+            return cached
+        output_dir = settings.CACHE_DIR / "inline" / token
+        try:
+            async with self.job_manager.bounded_execution(
+                chat_id=int(session["user_id"]),
+                user_id=int(session["user_id"]),
+                provider="instagram",
+                provider_label=session["provider_label"],
+            ):
+                output_dir.mkdir(parents=True, exist_ok=True)
+                info = await self._download_inline_video_with_retries(
+                    ParsedRequestLink(
+                        original_url=session["original_url"],
+                        normalized_url=url,
+                        provider="instagram",
+                        provider_label=session["provider_label"],
+                    ),
+                    output_dir,
+                )
+            text = description_source(
+                info.media_items[0].caption, info.title, info.description
+            ).strip()
+            if len(text) > MAX_CAPTION_LENGTH and text.startswith(preview[:-3]):
+                item["caption"] = text
+                self.state_store.save_inline_cached_media(
+                    cache_key=cache_key,
+                    provider="instagram",
+                    normalized_url=url,
+                    media_items=cached["media_items"],
+                )
+        except Exception:
+            logger.warning("Could not refresh caption, reusing cached media", exc_info=True)
+        finally:
+            shutil.rmtree(output_dir, ignore_errors=True)
+        return cached
+
     async def _deliver_inline_session(
         self,
         context: ContextTypes.DEFAULT_TYPE,
@@ -1546,6 +1599,7 @@ class TelegramBot:
         """Download, cache, and edit the chosen inline placeholder into media."""
 
         inline_message_id = None
+        editing_rich_message = False
         failure_stage = "preflight"
         try:
             if one_time_payment_id is None:
@@ -1610,6 +1664,8 @@ class TelegramBot:
                 str(session["normalized_url"]),
             )
             cached = self.state_store.get_inline_cached_media(cache_key)
+            if not cached and session["provider"] == "instagram":
+                cached = await self._legacy_instagram_media(session, cache_key)
             if cached:
                 media_items = cached["media_items"]
             else:
@@ -1672,16 +1728,31 @@ class TelegramBot:
                 session_token, failure_stage
             ):
                 return
-            input_media = build_inline_input_media(
-                InlineCachedMediaItem(**media_items[0])
-            )
-            await context.bot.edit_message_media(
-                inline_message_id=inline_message_id,
-                media=input_media,
-                reply_markup=inline_gallery_keyboard(
-                    session_token, 0, len(media_items)
-                ),
-            )
+            first = InlineCachedMediaItem(**media_items[0])
+            # Galleries must remain editable via editMessageMedia for navigation.
+            rich = build_inline_rich_message(first) if len(media_items) == 1 else None
+            if rich:
+                editing_rich_message = True
+                try:
+                    # PTB 22.8 requires a text argument. Override it with None
+                    # so only rich_message goes over the wire.
+                    await context.bot.edit_message_text(
+                        inline_message_id=inline_message_id,
+                        text="",
+                        api_kwargs={"text": None, "rich_message": rich},
+                        reply_markup=None,
+                    )
+                except BadRequest:
+                    editing_rich_message = False
+                    logger.info("Telegram rejected rich inline media, using regular media")
+            if not editing_rich_message:
+                await context.bot.edit_message_media(
+                    inline_message_id=inline_message_id,
+                    media=build_inline_input_media(first),
+                    reply_markup=inline_gallery_keyboard(
+                        session_token, 0, len(media_items)
+                    ),
+                )
             if not self.state_store.finish_inline_delivery(
                 session_token, status="delivered"
             ):
@@ -1728,7 +1799,8 @@ class TelegramBot:
             failed_session = self.state_store.get_inline_session(session_token)
 
             if delivery_unknown:
-                if inline_message_id is not None:
+                # A text edit could erase a successfully delivered rich video.
+                if inline_message_id is not None and not editing_rich_message:
                     await self._safe_edit_inline_text(
                         context,
                         inline_message_id=inline_message_id,
@@ -2403,7 +2475,7 @@ class TelegramBot:
                     chat_id=chat_id,
                     normalized_url=parsed_link.normalized_url,
                     provider=parsed_link.provider,
-                    title=video_info.title,
+                    title=description_source(video_info.title, video_info.description),
                     media_items=[
                         {
                             "file_path": str(item.file_path),
@@ -2657,7 +2729,9 @@ class TelegramBot:
                             chat_id=request_context.chat_id,
                             normalized_url=request_context.normalized_url,
                             provider=parsed.provider if parsed else "unknown",
-                            title=video_info.title,
+                            title=description_source(
+                                video_info.title, video_info.description
+                            ),
                             media_items=[
                                 {
                                     "file_path": str(item.file_path),

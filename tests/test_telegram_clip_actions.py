@@ -184,8 +184,12 @@ async def test_provider_link_in_clip_reply_reaches_normal_intake(flow):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local,language", [(True, "ru"), (False, "en")])
-async def test_trim_delivered_video_without_cache(flow, monkeypatch, local, language):
+@pytest.mark.parametrize("rich", [False, True])
+async def test_trim_delivered_video_without_cache(
+    flow, monkeypatch, local, language, rich
+):
     from datetime import timedelta
+    from telegram import Message
     from src.instagram_video_bot.services.download_models import MediaItem, VideoInfo
 
     bot, context, update, reply, source = flow
@@ -194,9 +198,38 @@ async def test_trim_delivered_video_without_cache(flow, monkeypatch, local, lang
     )
     source.unlink()
     update.effective_user.language_code = language
-    update.callback_query.message.video = SimpleNamespace(
-        file_id="delivered", duration=timedelta(seconds=75)
-    )
+    if rich:
+        update.callback_query.message = Message.de_json(
+            {
+                "message_id": 99,
+                "date": 0,
+                "chat": {"id": 7, "type": "private"},
+                "rich_message": {
+                    "blocks": [
+                        {
+                            "type": "video",
+                            "video": {
+                                "file_id": "delivered",
+                                "file_unique_id": "unique",
+                                "width": 720,
+                                "height": 1280,
+                                "duration": 75,
+                            },
+                        },
+                        {
+                            "type": "details",
+                            "summary": "Expand description",
+                            "blocks": [],
+                        },
+                    ]
+                },
+            },
+            None,
+        )
+    else:
+        update.callback_query.message.video = SimpleNamespace(
+            file_id="delivered", duration=timedelta(seconds=75)
+        )
     monkeypatch.setattr(clips.settings, "TELEGRAM_LOCAL_MODE", local)
     paths = []
     bot._audio_conversion_semaphore = asyncio.Semaphore(1)

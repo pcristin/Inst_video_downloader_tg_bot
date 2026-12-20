@@ -393,7 +393,9 @@ For directly pasted links, a single delivered video has a **🎵 Audio** button 
 
 Tap **✂️ Trim video** on a directly delivered single video and reply to the bot’s prompt with a range such as `0:12–0:25`. After you choose the range, the bot uses its cached video when available or fetches the source again, then sends the segment in the same chat. Clips can be up to 60 seconds long. The prompt accepts replies from the requester for five minutes.
 
-When a directly delivered photo, video, or album has a shortened caption, **Read full caption** sends the available text in separate messages you can copy. Caption buttons expire with the recent-result TTL (four hours by default), when the bot restarts, or when newer captions fill the 1,024-entry limit.
+For a single video or photo in a direct or inline message, descriptions over 1,024 characters appear under **Expand description**. Telegram opens the text in the same message without contacting the bot. The bot uses a rich message with a media block and a collapsed details block. The local Bot API supports these blocks from version 10.2.
+
+If Telegram rejects the rich format or the text exceeds the rich message limit, the bot uses a standard media caption. Direct deliveries with a shortened caption, including albums, offer **Read full caption** to send the text separately. These fallback buttons expire with the recent-result TTL (four hours by default), when the bot restarts, or when newer captions fill the 1,024-entry limit. Inline galleries keep their usual navigation and standard captions.
 
 For users who do not already have inline access, the first inline selection is a Stars invoice or subscription invoice link. After the payment succeeds, they run the same inline query again and select "Send media here"; that second result is the one the bot edits into the requested media. One-time payments grant that retry only for the paid link, and are refunded if delivery for that paid link fails.
 

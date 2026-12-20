@@ -290,7 +290,7 @@ def test_inline_media_cache_key_versions_instagram_audio_and_twitter_galleries()
     twitter_url = "https://x.com/example/status/1"
 
     assert _inline_media_cache_key("instagram", instagram_url) == (
-        "instagram:av2:https://www.instagram.com/reel/abc/"
+        "instagram:av3:https://www.instagram.com/reel/abc/"
     )
     assert _inline_media_cache_key("twitter", twitter_url) == (
         "twitter:gallery1:https://x.com/example/status/1"
