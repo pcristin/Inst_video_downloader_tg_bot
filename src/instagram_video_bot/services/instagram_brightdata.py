@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import requests
 
 from ..config.settings import settings
-from .download_models import DownloadError
+from .download_models import DownloadError, InstagramMediaUnavailable
 from .instagram_fast_extractor import ExtractedMedia
 from .instagram_rate_limit import BrightDataRateLimit
 
@@ -135,6 +135,10 @@ def resolve_brightdata_post(url: str) -> tuple[str, list[ExtractedMedia]]:
         if not isinstance(records, list) or len(records) != 1:
             raise ValueError
         record = records[0]
+        # A completed collection can contain a per-URL error. Never forward
+        # provider text, which can contain the original link or account data.
+        if isinstance(record, dict) and record.get("error_code") == "dead_page":
+            raise InstagramMediaUnavailable()
         if (
             not isinstance(record, dict)
             or record.get("error")

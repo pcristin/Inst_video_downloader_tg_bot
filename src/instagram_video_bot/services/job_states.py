@@ -7,7 +7,7 @@ from enum import Enum
 
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
 
-from .download_models import AuthenticationError
+from .download_models import AuthenticationError, InstagramMediaUnavailable
 from .telegram_media_retry import is_retriable_telegram_delivery_error
 
 
@@ -100,7 +100,7 @@ def classify_failure(
         )
         return FailureDetails(reason, retryable=True)
 
-    if _contains_any(
+    if isinstance(error, InstagramMediaUnavailable) or _contains_any(
         text,
         "private account",
         "private media",

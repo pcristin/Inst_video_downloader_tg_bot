@@ -24,6 +24,7 @@ from .execution_limits import get_global_execution_semaphore, instagram_acquisit
 from .download_models import (
     AuthenticationError,
     DownloadError,
+    InstagramMediaUnavailable,
     MediaItem,
     ProviderExecutionMetrics,
     VideoDownloadError,
@@ -439,6 +440,9 @@ class VideoDownloader:
                 logger.warning(
                     "Instagram %s attempt failed (%s)", provider, type(error).__name__
                 )
+                if isinstance(error, InstagramMediaUnavailable):
+                    metrics.failure_class = "media_unavailable"
+                    raise
                 # A second metadata lookup cannot change our local upload ceiling.
                 if "file is too large" in str(error):
                     metrics.failure_class = "file_too_large"

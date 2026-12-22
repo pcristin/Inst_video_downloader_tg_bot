@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -29,6 +30,12 @@ from src.instagram_video_bot.services.instagram_fast_extractor import (
 from src.instagram_video_bot.services.instagram_rate_limit import (
     InstagramPublicRateLimit,
 )
+from src.instagram_video_bot.services.job_states import (
+    FailureReason,
+    FailureStage,
+    classify_failure,
+)
+from src.instagram_video_bot.services.state_store import StateStore
 from src.instagram_video_bot.services.telegram_bot import TelegramBot
 from src.instagram_video_bot.services.video_downloader import VideoDownloader
 
@@ -394,6 +401,98 @@ def test_invalid_records_fail_closed(response, http, tmp_path):
     http.add(response)
     with pytest.raises(DownloadError):
         public.download_public_post("brightdata", POST, tmp_path)
+    assert len(http.seen) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "reason", "retryable"),
+    [
+        ("dead_page", FailureReason.MEDIA_UNAVAILABLE, False),
+        ("unknown", FailureReason.PROVIDER_UNAVAILABLE, True),
+    ],
+)
+async def test_reel_error_after_cobalt_throttle_is_classified_by_provider_code(
+    http, tmp_path, code, reason, retryable
+):
+    http.add({"message": "Please wait a few minutes before you try again."}, 401)
+    http.add([{"input": {"url": REEL}, "error_code": code, "error": "private text"}])
+    downloader = VideoDownloader()
+    with pytest.raises(DownloadError) as caught:
+        await downloader.download_video(REEL, tmp_path)
+    failure = classify_failure(caught.value, stage=FailureStage.ACQUISITION)
+    assert failure.reason == reason
+    assert failure.retryable is retryable
+    assert downloader.last_provider_metrics.failure_class == reason.value
+    assert downloader.last_provider_metrics.instagram_fallback_attempted
+    assert len(http.seen) == 2
+    assert "private text" not in str(caught.value)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_isolated_dead_page_survives_worker_boundary(http, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "INSTAGRAM_PUBLIC_PROVIDER", "brightdata")
+    monkeypatch.setattr(settings, "INSTAGRAM_ISOLATED_WORKERS_ENABLED", True)
+    http.add([{"error_code": "dead_page", "error": "Post isn't available"}])
+
+    async def run_worker(payload, **kwargs):
+        try:
+            return worker.execute_payload(payload)
+        except DownloadError as exc:
+            raise worker.decode_error(
+                {"error_type": type(exc).__name__, "message": str(exc)}
+            ) from None
+
+    monkeypatch.setattr(worker, "run_isolated_instagram_operation", run_worker)
+    downloader = VideoDownloader()
+    with pytest.raises(DownloadError) as caught:
+        await downloader.download_video(REEL, tmp_path)
+    assert (
+        classify_failure(caught.value, stage=FailureStage.ACQUISITION).reason
+        == FailureReason.MEDIA_UNAVAILABLE
+    )
+    assert downloader.last_provider_metrics.failure_class == "media_unavailable"
+    assert len(http.seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_inline_dead_page_explains_unavailable_media_without_retry(
+    http, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "INSTAGRAM_PUBLIC_PROVIDER", "brightdata")
+    monkeypatch.setattr(settings, "INLINE_STORAGE_CHAT_ID", -100)
+    monkeypatch.setattr(settings, "CACHE_DIR", tmp_path / "cache")
+    store = StateStore(tmp_path / "state.db")
+    store.create_inline_session(
+        session_token="missing",
+        user_id=1001,
+        original_url=REEL,
+        normalized_url=REEL,
+        provider="instagram",
+        provider_label="Instagram",
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+    )
+    store.attach_inline_message("missing", inline_message_id="inline-msg")
+    http.add(
+        [{"input": {"url": REEL}, "error_code": "dead_page", "error": "private text"}]
+    )
+    edits = []
+
+    async def edit_message_text(**kwargs):
+        edits.append(kwargs)
+
+    await TelegramBot(state_store=store)._deliver_inline_session(
+        SimpleNamespace(bot=SimpleNamespace(edit_message_text=edit_message_text)),
+        session_token="missing",
+        one_time_payment_id=None,
+    )
+    session = store.get_inline_session("missing")
+    assert session["failure_class"] == "media_unavailable"
+    assert not session["failure_retryable"]
+    assert edits[-1]["reply_markup"] is None
+    assert "unavailable" in edits[-1]["text"].lower()
+    assert "private text" not in edits[-1]["text"]
     assert len(http.seen) == 1
 
 

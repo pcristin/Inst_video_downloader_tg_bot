@@ -15,7 +15,13 @@ from types import SimpleNamespace
 from typing import Any
 
 from ..config.settings import settings
-from .download_models import AuthenticationError, DownloadError, MediaItem, VideoInfo
+from .download_models import (
+    AuthenticationError,
+    DownloadError,
+    InstagramMediaUnavailable,
+    MediaItem,
+    VideoInfo,
+)
 from .instagram_fast_extractor import InstagramFastExtractorError
 from .instagram_rate_limit import BrightDataRateLimit, InstagramPublicRateLimit
 from .subprocess_lifecycle import terminate_process_group
@@ -46,6 +52,8 @@ def decode_error(response: dict[str, Any]) -> Exception:
         return InstagramPublicRateLimit(response.get("retry_after_seconds"))
     if error_type == "BrightDataRateLimit":
         return BrightDataRateLimit(response.get("retry_after_seconds"))
+    if error_type == "InstagramMediaUnavailable":
+        return InstagramMediaUnavailable()
     if error_type == "InstagramFastExtractorError":
         error = InstagramFastExtractorError(message)
         error.endpoint_timings = response.get("endpoint_timings", [])

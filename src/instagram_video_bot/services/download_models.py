@@ -75,3 +75,10 @@ class AuthenticationError(VideoDownloadError):
 
 class DownloadError(VideoDownloadError):
     """Raised when media download fails."""
+
+
+class InstagramMediaUnavailable(DownloadError):
+    """The provider explicitly reported an inaccessible post."""
+
+    def __init__(self) -> None:
+        super().__init__("Instagram media unavailable")

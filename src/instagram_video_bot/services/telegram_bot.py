@@ -30,6 +30,7 @@ from . import video_downloader as video_downloader_module
 from .async_state import call_state
 from .audio_conversion import AudioConversionError, convert_video_to_mp3
 from .chaos_text import ChaosText, TextContext
+from .download_models import InstagramMediaUnavailable
 from .inline_access import (
     build_inline_result_id,
     build_one_time_entitlement_result_id,
@@ -1811,17 +1812,20 @@ class TelegramBot:
                     )
                 return
 
-            limit_text = (
-                ChaosText.failure(classify_failure(exc, stage=FailureStage.ACQUISITION), language_code="en")
-                if limited else None
-            )
+            download_error_text = None
+            if limited or isinstance(exc, InstagramMediaUnavailable):
+                download_error_text = ChaosText.failure(
+                    classify_failure(exc, stage=FailureStage.ACQUISITION),
+                    language_code="en",
+                )
             if retryable:
                 if inline_message_id is not None:
                     await self._safe_edit_inline_text(
                         context,
                         inline_message_id=inline_message_id,
                         text=self._inline_failure_text(
-                            limit_text or ChaosText.inline_delivery_retryable("en"), session_token
+                            download_error_text or ChaosText.inline_delivery_retryable("en"),
+                            session_token,
                         ),
                         reply_markup=inline_retry_keyboard(
                             session_token, language_code="en"
@@ -1843,7 +1847,8 @@ class TelegramBot:
                     context,
                     inline_message_id=inline_message_id,
                     text=self._inline_failure_text(
-                        limit_text or ChaosText.inline_delivery_failed(), session_token
+                        download_error_text or ChaosText.inline_delivery_failed(),
+                        session_token,
                     ),
                     reply_markup=None,
                 )
@@ -1941,6 +1946,8 @@ class TelegramBot:
         if failure_stage == "download":
             if isinstance(error, InstagramPublicRateLimit):
                 return "provider_rate_limited"
+            if isinstance(error, InstagramMediaUnavailable):
+                return "media_unavailable"
             return "download_failed"
         if failure_stage == "preflight":
             return "inline_delivery_failed"
