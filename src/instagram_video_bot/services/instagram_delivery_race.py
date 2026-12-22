@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 from ..config.settings import settings
 from .download_models import DownloadError
+from .instagram_public import public_post_url
 from .instagram_rate_limit import InstagramPublicRateLimit
 from . import video_downloader as providers
 
@@ -106,6 +107,8 @@ async def first_success(candidates, *, after_cleanup=None):
 
 
 def race_available(url, stager):
+    if settings.INSTAGRAM_PUBLIC_PROVIDER != "legacy" and public_post_url(url):
+        return False
     path = urlparse(url).path
     return bool(
         settings.INSTAGRAM_DELIVERY_RACE_ENABLED

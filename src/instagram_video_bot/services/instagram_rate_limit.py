@@ -13,16 +13,27 @@ from .download_models import DownloadError
 
 logger = logging.getLogger(__name__)
 
-# The parent coordinates both public extractors, including racing workers.
-_retry_at: WeakKeyDictionary[asyncio.AbstractEventLoop, float] = WeakKeyDictionary()
-_probing: WeakSet[asyncio.AbstractEventLoop] = WeakSet()
+
+class _Cooldown:
+    def __init__(self):
+        self.retry_at: WeakKeyDictionary[asyncio.AbstractEventLoop, float] = (
+            WeakKeyDictionary()
+        )
+        self.probing: WeakSet[asyncio.AbstractEventLoop] = WeakSet()
+
+
+# A Bright Data API quota is independent of public Instagram throttling.
+_instagram = _Cooldown()
+_brightdata = _Cooldown()
 
 
 class InstagramPublicRateLimit(DownloadError):
     """A public request was throttled. Keep only the wait time across workers."""
 
+    provider = "Instagram"
+
     def __init__(self, retry_after: str | int | None = None):
-        super().__init__("Instagram public rate limit reached")
+        super().__init__(f"{self.provider} public rate limit reached")
         self.retry_after_seconds = settings.IG_PUBLIC_RATE_LIMIT_COOLDOWN_SECONDS
         if retry_after is None:
             return
@@ -39,29 +50,38 @@ class InstagramPublicRateLimit(DownloadError):
             pass
 
 
+class BrightDataRateLimit(InstagramPublicRateLimit):
+    provider = "Bright Data"
+
+
 @contextmanager
-def public_instagram_request():
+def public_instagram_request(*, brightdata: bool = False):
     """Check cooldown after waiting for a provider slot, before starting a worker."""
+    cooldown = _brightdata if brightdata else _instagram
     loop = asyncio.get_running_loop()
-    probe = loop in _retry_at
+    probe = loop in cooldown.retry_at
     if probe:
-        remaining = _retry_at[loop] - time.monotonic()
-        if remaining > 0 or loop in _probing:
-            raise InstagramPublicRateLimit(max(1, math.ceil(remaining)))
-        _probing.add(loop)
+        remaining = cooldown.retry_at[loop] - time.monotonic()
+        if remaining > 0 or loop in cooldown.probing:
+            error_type = BrightDataRateLimit if brightdata else InstagramPublicRateLimit
+            raise error_type(max(1, math.ceil(remaining)))
+        cooldown.probing.add(loop)
     try:
         yield
     except InstagramPublicRateLimit as error:
+        # A direct CDN transfer can be throttled even after a successful lookup.
+        affected = _brightdata if isinstance(error, BrightDataRateLimit) else _instagram
         deadline = time.monotonic() + error.retry_after_seconds
-        _retry_at[loop] = max(_retry_at.get(loop, 0), deadline)
+        affected.retry_at[loop] = max(affected.retry_at.get(loop, 0), deadline)
         logger.warning(
-            "Instagram limited public downloads for %d seconds",
+            "%s limited public downloads for %d seconds",
+            error.provider,
             error.retry_after_seconds,
         )
         raise
     finally:
         if probe:
-            _probing.discard(loop)
+            cooldown.probing.discard(loop)
             # A concurrent response may have extended the deadline.
-            if _retry_at[loop] <= time.monotonic():
-                del _retry_at[loop]
+            if cooldown.retry_at[loop] <= time.monotonic():
+                del cooldown.retry_at[loop]

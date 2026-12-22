@@ -100,3 +100,23 @@ def test_local_stack_prepares_private_group_readable_media_directory() -> None:
     assert commands[-1].endswith(
         "docker-compose.local-api.yml up -d"
     )
+
+
+def test_local_stack_retains_optional_provider_override(tmp_path: Path) -> None:
+    def local_up_command() -> str:
+        return subprocess.run(
+            ["make", "-n", "-f", str(MAKEFILE), "local-up"],
+            cwd=tmp_path,
+            check=True,
+            text=True,
+            capture_output=True,
+        ).stdout.splitlines()[-1]
+
+    base = "docker compose -f docker-compose.yml"
+    local = "-f docker-compose.local-api.yml up -d"
+    assert local_up_command() == f"{base} {local}"
+
+    overlay = MAKEFILE.parent / "docker-compose.brightdata.yml"
+    assert overlay.is_file()
+    (tmp_path / "docker-compose.override.yml").symlink_to(overlay)
+    assert local_up_command() == f"{base} -f docker-compose.override.yml {local}"

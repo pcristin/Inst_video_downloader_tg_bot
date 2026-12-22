@@ -130,6 +130,7 @@ class InstagramFastExtractor:
         metadata_timeout: tuple[float, float] | None = None,
         total_budget_seconds: float | None = None,
         auth_pool: Optional[InstagramAuthPool] = None,
+        public_only: bool = False,
     ) -> None:
         self.proxy = proxy
         self.timeout = (timeout_connect, timeout_read)
@@ -143,7 +144,12 @@ class InstagramFastExtractor:
             ),
         )
         self.session = requests.Session()
-        self.auth_pool = auth_pool or load_configured_instagram_auth_pool()
+        self.public_only = public_only
+        if public_only:
+            self.session.trust_env = False
+            self.auth_pool = InstagramAuthPool.disabled()
+        else:
+            self.auth_pool = auth_pool or load_configured_instagram_auth_pool()
         self.last_endpoint_timings: list[dict[str, Any]] = []
         self.last_budget_exhausted = False
         self._attempt_state: ContextVar[_FastAttemptState | None] = ContextVar(
@@ -402,6 +408,18 @@ class InstagramFastExtractor:
 
         raise InstagramFastExtractorError("Could not resolve share URL")
 
+    def resolve_public_post(self, shortcode: str) -> tuple[str, list[ExtractedMedia]]:
+        """Resolve public metadata only, following Cobalt's post lookup order."""
+        state = self._new_attempt_state()
+        token = self._attempt_state.set(state)
+        try:
+            return self._extract_post(shortcode, f"https://www.instagram.com/p/{shortcode}/")
+        except InstagramFastExtractorError as error:
+            raise self._attach_attempt_state(error, state)
+        finally:
+            self._publish_attempt_state(state)
+            self._attempt_state.reset(token)
+
     def _extract_post_with_fallback(
         self,
         shortcode: str,
@@ -507,8 +525,8 @@ class InstagramFastExtractor:
             **request_kwargs,
         )
         media_id = data.get("media_id") if isinstance(data, dict) else None
-        if isinstance(media_id, str) and media_id:
-            return media_id.split("_")[0]
+        if isinstance(media_id, str) and re.fullmatch(r"[0-9]+(?:_[0-9]+)?", media_id):
+            return media_id if self.public_only else media_id.split("_")[0]
         return None
 
     def _request_mobile_media_info(
@@ -641,9 +659,10 @@ class InstagramFastExtractor:
         if isinstance(carousel, list) and carousel:
             out: List[ExtractedMedia] = []
             for entry in carousel:
-                parsed = self._parse_mobile_media_node(entry)
-                if parsed:
-                    out.append(parsed)
+                parsed = self._parse_mobile_media_node(entry) if isinstance(entry, dict) else None
+                if not parsed:
+                    return caption_text, []
+                out.append(parsed)
             return caption_text, out
 
         single = self._parse_mobile_media_node(item)
@@ -665,6 +684,9 @@ class InstagramFastExtractor:
                     height=self._safe_int(best.get("height")),
                 )
 
+        # A video cover is not a usable replacement for a missing video.
+        if node.get("media_type") == 2 or video_versions:
+            return None
         image_versions = node.get("image_versions2")
         if isinstance(image_versions, dict):
             candidates = image_versions.get("candidates")
@@ -683,6 +705,9 @@ class InstagramFastExtractor:
         """Parse fallback embed/graphql data into normalized media list."""
         if not data:
             return "", []
+
+        if any(key in data for key in ("carousel_media", "video_versions", "image_versions2")):
+            return self._parse_mobile_item(data)
 
         node = (
             data.get("shortcode_media")
@@ -712,11 +737,11 @@ class InstagramFastExtractor:
                 out: List[ExtractedMedia] = []
                 for edge in edges:
                     if not isinstance(edge, dict):
-                        continue
+                        return caption_text, []
                     media_node = edge.get("node")
                     if not isinstance(media_node, dict):
-                        continue
-                    if media_node.get("is_video") and media_node.get("video_url"):
+                        return caption_text, []
+                    if media_node.get("video_url"):
                         width, height = self._parse_graphql_dimensions(media_node)
                         out.append(
                             ExtractedMedia(
@@ -727,7 +752,7 @@ class InstagramFastExtractor:
                                 height=height,
                             )
                         )
-                    elif media_node.get("display_url"):
+                    elif not media_node.get("is_video") and media_node.get("display_url"):
                         out.append(
                             ExtractedMedia(
                                 url=str(media_node["display_url"]),
@@ -735,8 +760,10 @@ class InstagramFastExtractor:
                                 duration=None,
                             )
                         )
-                if out:
-                    return caption_text, out
+                    else:
+                        return caption_text, []
+                return caption_text, out
+            return caption_text, []
 
         if node.get("video_url"):
             width, height = self._parse_graphql_dimensions(node)
@@ -753,7 +780,7 @@ class InstagramFastExtractor:
                 ],
             )
 
-        if node.get("display_url"):
+        if not node.get("is_video") and node.get("display_url"):
             return (
                 caption_text,
                 [
@@ -892,22 +919,14 @@ class InstagramFastExtractor:
         return f"https://www.instagram.com{path}"
 
     def _extract_context_json(self, html: str) -> Dict[str, Any]:
-        """Extract context JSON blob from embed HTML."""
-        patterns = [
-            r'"contextJSON":"(.*?)"',
-            r'"contextJSON":\s*"(.*?)"',
-        ]
-
-        for pattern in patterns:
-            match = re.search(pattern, html)
-            if not match:
-                continue
-            encoded = match.group(1)
-            decoded = encoded.encode("utf-8").decode("unicode_escape")
-            decoded = decoded.replace("\\/", "/")
+        """Decode nested JSON without truncating escaped quotes or corrupting Unicode."""
+        decoder = json.JSONDecoder()
+        for match in re.finditer(r'"contextJSON"\s*:\s*', html):
             try:
-                payload = json.loads(decoded)
-                if isinstance(payload, dict):
+                payload, _ = decoder.raw_decode(html, match.end())
+                if isinstance(payload, str):
+                    payload = json.loads(payload)
+                if isinstance(payload, dict) and payload:
                     return payload
             except json.JSONDecodeError:
                 continue
@@ -1130,7 +1149,7 @@ class InstagramFastExtractor:
                 allow_redirects=allow_redirects,
                 proxies=proxies,
             )
-            if not auth_context and getattr(response, "status_code", None) == 429:
+            if not auth_context and self._public_throttle(response, stream):
                 retry_after = response.headers.get("Retry-After")
                 response.close()
                 raise InstagramPublicRateLimit(retry_after)
@@ -1161,6 +1180,23 @@ class InstagramFastExtractor:
                 close = getattr(session, "close", None)
                 if callable(close):
                     close()
+
+    @staticmethod
+    def _public_throttle(response: requests.Response, stream: bool) -> bool:
+        """Instagram can also report throttling as a 401 or 403 JSON error."""
+        status = getattr(response, "status_code", None)
+        if status == 429:
+            return True
+        if stream or status not in (401, 403):
+            return False
+        try:
+            payload = response.json()
+        except (ValueError, AttributeError):
+            return False
+        if not isinstance(payload, dict):
+            return False
+        message = str(payload.get("message", "")).strip().lower()
+        return message.startswith("please wait") or message == "rate_limited"
 
     def _mark_auth_cooldown_from_response(
         self,

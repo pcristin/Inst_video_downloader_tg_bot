@@ -1,6 +1,8 @@
 .PHONY: help build up down logs restart shell clean setup-2fa dev test-health test-proxies local-prepare local-config local-build local-up local-down local-logs accounts-list accounts-status accounts-setup accounts-rotate accounts-reset accounts-reset-old accounts-export-auth accounts-prewarm accounts-canary accounts-activate sessions-clean sessions-backup sessions-restore
 
 COMPOSE ?= docker compose
+# Explicit -f flags disable Compose's automatic per-host override discovery.
+LOCAL_COMPOSE = docker compose -f docker-compose.yml $(if $(wildcard docker-compose.override.yml),-f docker-compose.override.yml )-f docker-compose.local-api.yml
 
 help: ## Show this help message
 	@echo 'Instagram Video Downloader Bot - uv-native workflow'
@@ -63,19 +65,19 @@ local-prepare: ## Prepare least-privilege shared media access for Local Bot API
 	install -d -o 1000 -g 1000 -m 0750 temp
 
 local-config: local-prepare ## Validate the Local Telegram Bot API stack
-	docker compose -f docker-compose.yml -f docker-compose.local-api.yml config --quiet
+	$(LOCAL_COMPOSE) config --quiet
 
 local-build: local-prepare ## Build the bot and Local Telegram Bot API images
-	docker compose -f docker-compose.yml -f docker-compose.local-api.yml build
+	$(LOCAL_COMPOSE) build
 
 local-up: local-prepare ## Start the bot through the Local Telegram Bot API
-	docker compose -f docker-compose.yml -f docker-compose.local-api.yml up -d
+	$(LOCAL_COMPOSE) up -d
 
 local-down: ## Stop the Local Telegram Bot API stack
-	docker compose -f docker-compose.yml -f docker-compose.local-api.yml down
+	$(LOCAL_COMPOSE) down
 
 local-logs: ## Follow Local Telegram Bot API stack logs
-	docker compose -f docker-compose.yml -f docker-compose.local-api.yml logs -f
+	$(LOCAL_COMPOSE) logs -f
 
 shell: ## Open a shell in the running container
 	docker compose exec instagram-video-bot /bin/bash

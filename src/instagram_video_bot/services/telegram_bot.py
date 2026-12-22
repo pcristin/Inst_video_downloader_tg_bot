@@ -1858,6 +1858,12 @@ class TelegramBot:
             if parsed_link.provider == "instagram"
             else 1
         )
+        # A timeout after submission can still produce a billable snapshot.
+        if settings.INSTAGRAM_PUBLIC_PROVIDER in ("brightdata", "cobalt_brightdata"):
+            from .instagram_public import public_post_url
+
+            if public_post_url(parsed_link.original_url):
+                attempts = 1
         last_error: DownloadError | None = None
         for attempt in range(attempts):
             downloader = VideoDownloader()

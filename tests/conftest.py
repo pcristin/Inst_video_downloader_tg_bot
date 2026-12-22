@@ -11,6 +11,8 @@ def isolate_downloader_accounts(monkeypatch):
     from src.instagram_video_bot.services import video_downloader
 
     monkeypatch.setattr(video_downloader, "get_account_manager", lambda: None)
+    monkeypatch.setattr(settings, "INSTAGRAM_PUBLIC_PROVIDER", "legacy")
+    monkeypatch.setattr(settings, "BRIGHTDATA_API_KEY", None)
 
 
 @pytest.fixture

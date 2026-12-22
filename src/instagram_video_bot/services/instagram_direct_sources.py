@@ -11,12 +11,12 @@ import math
 import subprocess
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import requests
 
 from .download_models import DownloadError, MediaItem, VideoInfo
 from .instagram_client import InstagramClient, translate_session_errors
+from .instagram_public import is_instagram_cdn_url
 
 
 def _ineligible() -> DownloadError:
@@ -29,24 +29,7 @@ def _raise_provider_error(_client, error: Exception) -> None:
 
 
 def _trusted_url(value: object) -> str:
-    if not isinstance(value, str) or any(char.isspace() for char in value):
-        raise _ineligible()
-    try:
-        parsed = urlsplit(value)
-        host = (parsed.hostname or "").lower()
-        valid = (
-            parsed.scheme == "https"
-            and parsed.username is None
-            and parsed.password is None
-            and parsed.port in (None, 443)
-            and any(
-                host == domain or host.endswith("." + domain)
-                for domain in ("cdninstagram.com", "fbcdn.net")
-            )
-        )
-    except ValueError:
-        raise _ineligible() from None
-    if not valid:
+    if not isinstance(value, str) or not is_instagram_cdn_url(value):
         raise _ineligible()
     return value
 

@@ -303,18 +303,99 @@ jobs:
 
 ## Configuration
 
+### Public Instagram posts and Reels
+
+Set `INSTAGRAM_PUBLIC_PROVIDER` in the bot environment. The default preserves the
+existing account workflow. Change the setting and restart the bot process to
+switch modes. With Compose, recreate the bot service to reload its environment.
+
+| Value | On a cache miss |
+| --- | --- |
+| `legacy` | Use the existing downloader, including configured Instagram accounts. |
+| `cobalt` | Run the Python public extractor only. No API key is required. |
+| `cobalt_brightdata` | Try the public extractor first and use Bright Data on failure or during an Instagram cooldown. |
+| `brightdata` | Use Bright Data directly. |
+
+The `cobalt` setting selects this project's independent Python implementation of
+[Cobalt's Instagram lookup sequence](https://github.com/imputnet/cobalt/blob/main/api/src/processing/services/instagram.js).
+It uses oEmbed and mobile metadata, then embedded page data and GraphQL.
+It runs in the existing bot workers without Node.js, a Cobalt server, or
+upstream JavaScript. Instagram can throttle these public requests.
+
+The three account-free modes cover direct post and Reel links in chat and inline,
+including `/reels/`, `/tv/` and username-prefixed post links. They skip saved
+sessions, configured Instagram cookies and parallel account attempts for these
+links. Stories and `/share/` links keep the legacy workflow. A private post can
+have the same URL shape as a public post and may fail in account-free modes.
+
+Public metadata requests, Bright Data API calls and media transfers connect
+directly. They ignore the bot's proxy pool and environment proxy variables.
+Saved Instagram accounts keep their existing proxy assignments. Bright Data
+[manages its own proxies](https://docs.brightdata.com/products/scrapers/instagram/introduction).
+
+#### Optional Bright Data fallback
+
+Use the following settings when you want to enable paid fallback.
+
+```dotenv
+INSTAGRAM_PUBLIC_PROVIDER=cobalt_brightdata
+BRIGHTDATA_API_KEY_FILE=/run/secrets/brightdata_api_key
+BRIGHTDATA_TIMEOUT_SECONDS=90
+```
+
+For Compose, put the single-line key in `secrets/brightdata_api_key` on the
+host. Keep the directory private and make the key readable only by the bot
+(UID 1000, mode 0400). The optional `docker-compose.brightdata.yml` overlay
+sets the mode and mounts this file only in the bot. To enable it persistently
+on a host without an existing override, run
+`ln -s docker-compose.brightdata.yml docker-compose.override.yml`.
+Both Compose's default file discovery and the Makefile's `local-*` targets
+will pick up the override. With explicit Compose files, include
+`-f docker-compose.override.yml` alongside the existing files.
+When rotating the key, replace the file with the same ownership and permissions.
+On a host running the Local Telegram Bot API with this override, recreate
+only the bot to load the new key, verify a download, then revoke the old key.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.override.yml \
+  -f docker-compose.local-api.yml up -d --no-deps --force-recreate --wait instagram-video-bot
+```
+
+For local development, set `BRIGHTDATA_API_KEY` in the process environment
+instead of the file setting.
+Keep the key out of Git. A key alone leaves the legacy mode active.
+
+Both Bright Data modes send the canonical Instagram URL to a third party,
+including the shortcode, even if visibility is unknown. Query parameters,
+fragments and Telegram details are omitted. Only enable these modes for links
+you are authorized to process and share. Set a spending limit with the provider
+before enabling live traffic. A user retry or later cache miss can incur a new
+charge.
+
+The bot submits one [Reel](https://docs.brightdata.com/api-reference/scrapers/social-media-apis/instagram-reels-collect-by-url)
+or [post](https://docs.brightdata.com/api-reference/scrapers/social-media-apis/instagram-posts-collect-by-url)
+per collection. On HTTP 202 it polls the existing snapshot within the lookup
+budget. It downloads media from Instagram CDN links separately and validates
+the files before Telegram processing. An API response can be billable even
+if the CDN transfer fails. Check `performance_metrics.instagram_success_path`
+for `cobalt` or `brightdata` and `instagram_fast_status` for the first attempt.
+
+Run `uv run pytest -q tests/test_instagram_public.py` to verify with HTTP fixtures
+without calling either provider. Install FFmpeg and ffprobe for the video test.
+
 ### Environment Variables
 
-Create a `.env` file with the following variables:
+For a local installation, configure the relevant variables in `.env`.
 
 ```bash
 # Required
 BOT_TOKEN=your_telegram_bot_token
-IG_USERNAME=your_instagram_username  
-IG_PASSWORD=your_instagram_password
 
-# Optional
+# Optional legacy credentials
+IG_USERNAME=your_instagram_username
+IG_PASSWORD=your_instagram_password
 TOTP_SECRET=your_2fa_secret
+# Optional proxy
 PROXY_HOST=proxy.example.com
 PROXY_PORT=8080
 PROXY_USERNAME=proxy_user
@@ -328,10 +409,6 @@ IG_PUBLIC_RATE_LIMIT_COOLDOWN_SECONDS=300
 INSTAGRAM_ISOLATED_WORKERS_ENABLED=true
 INSTAGRAM_PROVIDER_TIMEOUT_SECONDS=180
 LOG_LEVEL=INFO
-VIDEO_WIDTH=320
-VIDEO_HEIGHT=480
-VIDEO_BITRATE=192k
-VIDEO_CRF=23
 DEV_MODE=false
 ```
 

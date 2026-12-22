@@ -1,0 +1,12 @@
+# Optional overlay for the existing bot, including the local Telegram API stack.
+services:
+  instagram-video-bot:
+    environment:
+      INSTAGRAM_PUBLIC_PROVIDER: cobalt_brightdata
+      BRIGHTDATA_API_KEY_FILE: /run/secrets/brightdata_api_key
+    secrets:
+      - brightdata_api_key
+
+secrets:
+  brightdata_api_key:
+    file: ./secrets/brightdata_api_key

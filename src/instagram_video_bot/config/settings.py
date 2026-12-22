@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     TELEGRAM_MEDIA_STAGE_CONCURRENCY: int = Field(default=2, ge=1)
     IG_PUBLIC_METADATA_TIMEOUT_SECONDS: float = 15.0
     IG_PUBLIC_RATE_LIMIT_COOLDOWN_SECONDS: int = Field(default=300, ge=1)
+    # Explicit opt-in for account-free public posts. A key alone never enables billing.
+    INSTAGRAM_PUBLIC_PROVIDER: Literal[
+        "legacy", "cobalt", "cobalt_brightdata", "brightdata"
+    ] = "legacy"
+    BRIGHTDATA_API_KEY: Optional[SecretStr] = None
+    BRIGHTDATA_API_KEY_FILE: Optional[Path] = None
+    BRIGHTDATA_TIMEOUT_SECONDS: float = Field(default=90.0, gt=0)
     INSTAGRAM_ACQUISITION_TIMEOUT_SECONDS: float = 300.0
     INSTAGRAM_AUTH_FIRST_ENABLED: bool = True
     INSTAGRAM_AUTH_FIRST_TIMEOUT_SECONDS: float = 20.0
@@ -182,6 +189,24 @@ class Settings(BaseSettings):
             if not token or any(character.isspace() for character in token):
                 raise ValueError("BOT_TOKEN_FILE must contain one non-empty token")
             self.BOT_TOKEN = token
+        if self.BRIGHTDATA_API_KEY_FILE is not None:
+            if self.BRIGHTDATA_API_KEY:
+                raise ValueError("Use only one Bright Data key source")
+            try:
+                key = self.BRIGHTDATA_API_KEY_FILE.read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError):
+                raise ValueError("BRIGHTDATA_API_KEY_FILE is not readable") from None
+            self.BRIGHTDATA_API_KEY = SecretStr(key)
+        if self.INSTAGRAM_PUBLIC_PROVIDER in ("brightdata", "cobalt_brightdata"):
+            key = (
+                self.BRIGHTDATA_API_KEY.get_secret_value()
+                if self.BRIGHTDATA_API_KEY
+                else ""
+            )
+            if not key or not key.isascii() or not key.isprintable() or " " in key:
+                raise ValueError(
+                    "Bright Data requires one non-empty BRIGHTDATA_API_KEY or key file"
+                )
         # Ensure directories exist
         self.TEMP_DIR.mkdir(parents=True, exist_ok=True)
         self.CACHE_DIR.mkdir(parents=True, exist_ok=True)

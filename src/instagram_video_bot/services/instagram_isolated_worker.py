@@ -17,7 +17,7 @@ from typing import Any
 from ..config.settings import settings
 from .download_models import AuthenticationError, DownloadError, MediaItem, VideoInfo
 from .instagram_fast_extractor import InstagramFastExtractorError
-from .instagram_rate_limit import InstagramPublicRateLimit
+from .instagram_rate_limit import BrightDataRateLimit, InstagramPublicRateLimit
 from .subprocess_lifecycle import terminate_process_group
 from .instagram_auth_pool import load_configured_instagram_auth_pool
 
@@ -44,6 +44,8 @@ def decode_error(response: dict[str, Any]) -> Exception:
     message = str(response.get("message", "Instagram worker failed"))
     if error_type == "InstagramPublicRateLimit":
         return InstagramPublicRateLimit(response.get("retry_after_seconds"))
+    if error_type == "BrightDataRateLimit":
+        return BrightDataRateLimit(response.get("retry_after_seconds"))
     if error_type == "InstagramFastExtractorError":
         error = InstagramFastExtractorError(message)
         error.endpoint_timings = response.get("endpoint_timings", [])
@@ -145,13 +147,18 @@ async def run_isolated_instagram_operation(
 def execute_payload(payload: dict[str, Any]) -> VideoInfo | None:
     from .video_downloader import VideoDownloader
 
+    action = payload["action"]
+    url = str(payload["url"])
+    output_dir = Path(payload["output_dir"])
+    if action in {"cobalt", "brightdata"}:
+        from .instagram_public import download_public_post
+
+        return download_public_post(action, url, output_dir)
+
     load_configured_instagram_auth_pool().import_cooldowns(
         payload.get("auth_cooldowns", {})
     )
     downloader = VideoDownloader()
-    action = payload["action"]
-    url = str(payload["url"])
-    output_dir = Path(payload["output_dir"])
     if action == "fast":
         return downloader.instagram_adapter.download_with_fast_method(url, output_dir)
     if action == "public":

@@ -11,6 +11,7 @@ from collections.abc import Callable
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 from typing import AsyncIterator, Optional, TypeVar
@@ -30,8 +31,9 @@ from .download_models import (
 )
 from .instagram_client import InstagramAuthError, InstagramClient, translate_session_errors
 from .instagram_auth_pool import load_configured_instagram_auth_pool
-from .instagram_fast_extractor import InstagramFastExtractor
+from .instagram_fast_extractor import InstagramFastExtractor, InstagramFastExtractorError
 from .instagram_provider_runtime import InstagramProviderRuntime
+from .instagram_public import download_public_post, public_post_url
 from .instagram_rate_limit import InstagramPublicRateLimit, public_instagram_request
 from .media_normalizer import normalize_instagram_media
 from .provider_adapters import (
@@ -250,6 +252,10 @@ class VideoDownloader:
     async def _acquire_instagram_media(self, url: str, output_dir: Path) -> VideoInfo:
         """Download Instagram media with fast-path and leased fallback."""
         self.last_provider_metrics = ProviderExecutionMetrics(provider="instagram")
+        if settings.INSTAGRAM_PUBLIC_PROVIDER != "legacy":
+            canonical = public_post_url(url)
+            if canonical:
+                return await self._acquire_public_post(canonical, output_dir)
         lease_key = "instagram-fast"
 
         fast_error: Optional[Exception] = None
@@ -377,6 +383,88 @@ class VideoDownloader:
         else:
             result = await self._download_with_single_account(url, output_dir, fast_error)
         return result
+
+    async def _acquire_public_post(self, url: str, output_dir: Path) -> VideoInfo:
+        """Try the configured account-free providers in order, once each."""
+        mode = settings.INSTAGRAM_PUBLIC_PROVIDER
+        providers = ("cobalt", "brightdata") if mode == "cobalt_brightdata" else (mode,)
+        metrics = self.last_provider_metrics
+        output_dir.mkdir(parents=True, exist_ok=True)
+        for index, provider in enumerate(providers):
+            if provider == "cobalt":
+                await self._apply_instagram_throttle(
+                    "instagram-fast",
+                    min_delay=self.fast_min_delay_between_downloads,
+                    random_delay_range=self.fast_random_delay_range,
+                )
+            metrics.instagram_fallback_attempted = bool(index)
+            started = perf_counter()
+            attempt_dir = Path(tempfile.mkdtemp(prefix=f"{provider}-", dir=output_dir))
+            succeeded = False
+            try:
+                async with self._instagram_provider_slot():
+                    result = await self._run_instagram_operation(
+                        partial(download_public_post, provider, url, attempt_dir),
+                        action=provider,
+                        url=url,
+                        output_dir=attempt_dir,
+                    )
+                if not result or not result.media_items:
+                    raise DownloadError("Instagram media unavailable")
+                metrics.instagram_success_path = provider
+                metrics.failure_class = None
+                if index:
+                    metrics.instagram_fallback_path = provider
+                    result.instagram_fallback_path = provider
+                if provider == "cobalt":
+                    metrics.instagram_fast_status = "succeeded"
+                    metrics.instagram_fast_endpoint_timings_json = (
+                        result.instagram_fast_endpoint_timings_json
+                    )
+                succeeded = True
+                return result
+            except (DownloadError, InstagramFastExtractorError) as error:
+                if provider == "cobalt":
+                    metrics.instagram_fast_status = (
+                        "rate_limited"
+                        if isinstance(error, InstagramPublicRateLimit)
+                        else "failed"
+                    )
+                    metrics.instagram_fast_budget_exhausted = getattr(
+                        error, "budget_exhausted", False
+                    )
+                    metrics.instagram_fast_endpoint_timings_json = json.dumps(
+                        getattr(error, "endpoint_timings", [])
+                    )
+                logger.warning(
+                    "Instagram %s attempt failed (%s)", provider, type(error).__name__
+                )
+                # A second metadata lookup cannot change our local upload ceiling.
+                if "file is too large" in str(error):
+                    metrics.failure_class = "file_too_large"
+                    raise DownloadError("Media file is too large") from None
+                if index + 1 == len(providers):
+                    if isinstance(error, InstagramPublicRateLimit):
+                        metrics.failure_class = "provider_rate_limited"
+                        raise
+                    if isinstance(
+                        error, InstagramProviderTimeoutError
+                    ) or "timed out" in str(error):
+                        metrics.failure_class = "provider_timeout"
+                        raise InstagramProviderTimeoutError(
+                            "Instagram provider timed out"
+                        ) from None
+                    metrics.failure_class = "provider_unavailable"
+                    raise DownloadError(
+                        "Instagram provider temporarily unavailable"
+                    ) from None
+            finally:
+                if provider == "cobalt":
+                    metrics.instagram_fast_duration_ms = round(
+                        (perf_counter() - started) * 1000
+                    )
+                if not succeeded:
+                    shutil.rmtree(attempt_dir, ignore_errors=True)
 
     async def _try_saved_session_first(self, url: str, output_dir: Path) -> VideoInfo | None:
         """Try one immediate lease within a killable budget, preserving originals."""
@@ -819,9 +907,14 @@ class VideoDownloader:
                 "proxy": account.proxy,
                 "totp_secret": account.totp_secret,
             }
-        public = action in {"fast", "public"}
+        public = action in {"fast", "public", "cobalt", "brightdata"}
+        cooldown = (
+            public_instagram_request(brightdata=action == "brightdata")
+            if public
+            else nullcontext()
+        )
         try:
-            with public_instagram_request() if public else nullcontext():
+            with cooldown:
                 if not settings.INSTAGRAM_ISOLATED_WORKERS_ENABLED:
                     return await self._run_instagram_sync(operation, **timeout_callbacks)
                 return await instagram_isolated_worker.run_isolated_instagram_operation(
