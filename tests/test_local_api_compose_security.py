@@ -120,3 +120,10 @@ def test_local_stack_retains_optional_provider_override(tmp_path: Path) -> None:
     assert overlay.is_file()
     (tmp_path / "docker-compose.override.yml").symlink_to(overlay)
     assert local_up_command() == f"{base} -f docker-compose.override.yml {local}"
+
+
+def test_public_page_lookup_requires_explicit_opt_in() -> None:
+    overlay = (MAKEFILE.parent / "docker-compose.brightdata.yml").read_text()
+    assert 'IG_PUBLIC_PAGE_FIRST: "${IG_PUBLIC_PAGE_FIRST:-false}"' in overlay
+    example = (MAKEFILE.parent / ".env.example").read_text()
+    assert "IG_PUBLIC_PAGE_FIRST=false" in example.splitlines()

@@ -322,17 +322,19 @@ It uses oEmbed and mobile metadata, then embedded page data and GraphQL.
 It runs in the existing bot workers without Node.js, a Cobalt server, or
 upstream JavaScript. Instagram can throttle these public requests.
 
-The Bright Data Compose overlay sets `IG_PUBLIC_PAGE_FIRST=true` by default.
-Outside this overlay the setting defaults to false. When enabled, the Cobalt
-worker first reads the public post page using the approach used by
+The public page lookup is off by default, including in the Bright Data
+Compose overlay. To enable it on a single host, set `IG_PUBLIC_PAGE_FIRST=true`
+in that host's `.env` and recreate the bot. The Cobalt worker then checks the
+public post page first, using the approach used by
 [Instaloader](https://github.com/instaloader/instaloader/blob/master/instaloader/structures.py).
 This implementation uses the bot's existing Python dependencies. It reads up
 to 4 MiB of HTML without following redirects. Only the logged-out media object
 matching the requested shortcode is eligible. Albums need an explicit item
-count matching the returned list. Missing video sources are rejected. A miss continues to the existing Cobalt lookups.
+count matching the returned list. Missing video sources are rejected.
+A miss adds one request before the existing Cobalt lookups.
 A throttle stops the public attempt and respects the existing cooldown.
 Bright Data remains the last resort in `cobalt_brightdata` mode. Set
-`IG_PUBLIC_PAGE_FIRST=false` in the Compose environment and recreate the bot
+`IG_PUBLIC_PAGE_FIRST=false` in the host's `.env` and recreate the bot
 to restore the previous lookup order.
 
 The three account-free modes cover direct post and Reel links in chat and inline,
