@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     TELEGRAM_STATUS_TIMEOUT_SECONDS: float = 0.5
     TELEGRAM_MEDIA_STAGE_CONCURRENCY: int = Field(default=2, ge=1)
     IG_PUBLIC_METADATA_TIMEOUT_SECONDS: float = 15.0
+    IG_PUBLIC_PAGE_FIRST: bool = False
     IG_PUBLIC_RATE_LIMIT_COOLDOWN_SECONDS: int = Field(default=300, ge=1)
     # Explicit opt-in for account-free public posts. A key alone never enables billing.
     INSTAGRAM_PUBLIC_PROVIDER: Literal[

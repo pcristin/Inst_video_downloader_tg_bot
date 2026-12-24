@@ -33,7 +33,7 @@ def _request(session, method, path, deadline, **kwargs):
         **kwargs,
     ) as response:
         if response.status_code == 429:
-            raise BrightDataRateLimit(response.headers.get("Retry-After"))
+            raise BrightDataRateLimit.from_response("brightdata", response)
         if response.status_code not in (200, 202):
             raise DownloadError(f"Bright Data returned HTTP {response.status_code}")
         body = bytearray()

@@ -393,6 +393,15 @@ class VideoDownloader:
             result = await self._download_with_single_account(url, output_dir, fast_error)
         return result
 
+    def _record_public_endpoints(self, events: list[dict]) -> None:
+        """Keep the whole provider sequence and log each observation once."""
+        if not events:
+            return
+        metrics = self.last_provider_metrics
+        previous = json.loads(metrics.instagram_fast_endpoint_timings_json or "[]")
+        metrics.instagram_fast_endpoint_timings_json = json.dumps(previous + events)
+        logger.info("Instagram public endpoints %s", json.dumps(events))
+
     async def _resolve_public_share(self, share: str) -> str:
         """Resolve the short URL before choosing a provider or leasing an account."""
         await self._apply_instagram_throttle(
@@ -400,20 +409,33 @@ class VideoDownloader:
             min_delay=self.fast_min_delay_between_downloads,
             random_delay_range=self.fast_random_delay_range,
         )
+        started = perf_counter()
+        timing: dict = {}
         try:
             async with self._instagram_provider_slot():
                 with public_instagram_request(share_redirect=True):
                     if settings.INSTAGRAM_ISOLATED_WORKERS_ENABLED:
                         return await instagram_isolated_worker.resolve_share_isolated(
-                            share
+                            share, timing=timing
                         )
                     return await self._run_instagram_sync(
-                        partial(resolve_public_share, share)
+                        partial(resolve_public_share, share, timing=timing)
                     )
         except DownloadError as error:
+            if isinstance(error, InstagramPublicRateLimit) and error.endpoint_timings:
+                timing = error.endpoint_timings[-1]
+            elif isinstance(error, InstagramProviderTimeoutError):
+                timing["status"] = "timeout"
+            else:
+                timing.setdefault("status", "failed")
             failure = classify_failure(error, stage=FailureStage.ACQUISITION)
             self.last_provider_metrics.failure_class = failure.reason.value
             raise
+        finally:
+            if timing:
+                timing.setdefault("name", "share")
+                timing.setdefault("duration_ms", round((perf_counter() - started) * 1000))
+                self._record_public_endpoints([timing])
 
     async def _acquire_public_post(self, url: str, output_dir: Path) -> VideoInfo:
         """Try the configured account-free providers in order, once each."""
@@ -449,8 +471,8 @@ class VideoDownloader:
                     result.instagram_fallback_path = provider
                 if provider == "cobalt":
                     metrics.instagram_fast_status = "succeeded"
-                    metrics.instagram_fast_endpoint_timings_json = (
-                        result.instagram_fast_endpoint_timings_json
+                    self._record_public_endpoints(
+                        json.loads(result.instagram_fast_endpoint_timings_json or "[]")
                     )
                 succeeded = True
                 return result
@@ -464,9 +486,7 @@ class VideoDownloader:
                     metrics.instagram_fast_budget_exhausted = getattr(
                         error, "budget_exhausted", False
                     )
-                    metrics.instagram_fast_endpoint_timings_json = json.dumps(
-                        getattr(error, "endpoint_timings", [])
-                    )
+                self._record_public_endpoints(getattr(error, "endpoint_timings", []))
                 logger.warning(
                     "Instagram %s attempt failed (%s)", provider, type(error).__name__
                 )

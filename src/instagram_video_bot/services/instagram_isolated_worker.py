@@ -49,10 +49,15 @@ def decode_result(data: dict[str, Any] | None) -> VideoInfo | None:
 def decode_error(response: dict[str, Any]) -> Exception:
     error_type = response.get("error_type")
     message = str(response.get("message", "Instagram worker failed"))
-    if error_type == "InstagramPublicRateLimit":
-        return InstagramPublicRateLimit(response.get("retry_after_seconds"))
-    if error_type == "BrightDataRateLimit":
-        return BrightDataRateLimit(response.get("retry_after_seconds"))
+    if error_type in ("InstagramPublicRateLimit", "BrightDataRateLimit"):
+        cls = (
+            BrightDataRateLimit
+            if error_type == "BrightDataRateLimit"
+            else InstagramPublicRateLimit
+        )
+        limit = cls(response.get("retry_after_seconds"))
+        limit.endpoint_timings = response.get("endpoint_timings", [])
+        return limit
     if error_type == "InstagramMediaUnavailable":
         return InstagramMediaUnavailable()
     if error_type == "InstagramShareUnresolved":
@@ -87,12 +92,13 @@ async def run_isolated_instagram_operation(
     return decode_result(await _run_worker(payload, timeout_seconds=timeout_seconds))
 
 
-async def resolve_share_isolated(url: str) -> str:
+async def resolve_share_isolated(url: str, *, timing: dict | None = None) -> str:
     """Use the metadata deadline for a redirect, with no media or account payload."""
     from .instagram_public import public_post_url
 
     result = await _run_worker(
         {"action": "resolve_share", "url": url},
+        share_timing=timing,
         timeout_seconds=min(
             settings.IG_PUBLIC_METADATA_TIMEOUT_SECONDS,
             settings.INSTAGRAM_PROVIDER_TIMEOUT_SECONDS,
@@ -105,7 +111,7 @@ async def resolve_share_isolated(url: str) -> str:
 
 
 async def _run_worker(
-    payload: dict[str, Any], *, timeout_seconds: float
+    payload: dict[str, Any], *, timeout_seconds: float, share_timing: dict | None = None
 ) -> dict[str, Any] | None:
     """Run one provider call and kill its entire process group on timeout."""
     from .video_downloader import InstagramProviderTimeoutError
@@ -178,6 +184,8 @@ async def _run_worker(
             phase_path.unlink(missing_ok=True)
     if pool is not None:
         pool.import_cooldowns(response.get("auth_cooldowns", {}))
+    if share_timing is not None:
+        share_timing.update(response.get("share_timing", {}))
     if response.get("ok"):
         return response.get("result")
     raise decode_error(response)
@@ -224,13 +232,16 @@ def main() -> None:
     from contextlib import redirect_stdout
 
     payload: dict[str, Any] = {}
+    share_timing: dict = {}
     try:
         payload = json.loads(sys.stdin.buffer.read())
         with redirect_stdout(sys.stderr):
             if payload.get("action") == "resolve_share":
                 from .instagram_public import resolve_public_share
 
-                result = {"canonical": resolve_public_share(payload["url"])}
+                result = {
+                    "canonical": resolve_public_share(payload["url"], timing=share_timing)
+                }
             else:
                 result = encode_result(execute_payload(payload))
         response = {"ok": True, "result": result}
@@ -242,12 +253,15 @@ def main() -> None:
         }
         if isinstance(error, InstagramPublicRateLimit):
             response["retry_after_seconds"] = error.retry_after_seconds
+            response["endpoint_timings"] = error.endpoint_timings
         if isinstance(error, InstagramFastExtractorError):
             response.update(
                 error_type="InstagramFastExtractorError",
                 endpoint_timings=error.endpoint_timings,
                 budget_exhausted=error.budget_exhausted,
             )
+    if share_timing:
+        response["share_timing"] = share_timing
     if payload.get("action") == "fast":
         response["auth_cooldowns"] = (
             load_configured_instagram_auth_pool().export_cooldowns()

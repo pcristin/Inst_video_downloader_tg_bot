@@ -322,6 +322,21 @@ It uses oEmbed and mobile metadata, then embedded page data and GraphQL.
 It runs in the existing bot workers without Node.js, a Cobalt server, or
 upstream JavaScript. Instagram can throttle these public requests.
 
+The public page lookup is off by default, including in the Bright Data
+Compose overlay. To enable it on a single host, set `IG_PUBLIC_PAGE_FIRST=true`
+in that host's `.env` and recreate the bot. The Cobalt worker then checks the
+public post page first, using the approach used by
+[Instaloader](https://github.com/instaloader/instaloader/blob/master/instaloader/structures.py).
+This implementation uses the bot's existing Python dependencies. It reads up
+to 4 MiB of HTML without following redirects. Only the logged-out media object
+matching the requested shortcode is eligible. Albums need an explicit item
+count matching the returned list. Missing video sources are rejected.
+A miss adds one request before the existing Cobalt lookups.
+A throttle stops the public attempt and respects the existing cooldown.
+Bright Data remains the last resort in `cobalt_brightdata` mode. Set
+`IG_PUBLIC_PAGE_FIRST=false` in the host's `.env` and recreate the bot
+to restore the previous lookup order.
+
 The three account-free modes cover direct post and Reel links in chat and inline,
 including `/reels/`, `/tv/` and username-prefixed post links. They also handle
 `/share/`, `/share/p/` and `/share/reel/` links. These modes skip saved sessions,
@@ -388,6 +403,34 @@ budget. It downloads media from Instagram CDN links separately and validates
 the files before Telegram processing. An API response can be billable even
 if the CDN transfer fails. Check `performance_metrics.instagram_success_path`
 for `cobalt` or `brightdata` and `instagram_fast_status` for the first attempt.
+
+For chat jobs, inspect `performance_metrics.instagram_fast_endpoint_timings_json`.
+The same Cobalt observations appear in bot logs at INFO under
+`Instagram public endpoints` for both chat and inline requests. Each entry
+uses a fixed stage name, outcome and optional numeric HTTP status, duration
+in milliseconds and retry delay in seconds. The duration of an HTTP throttle
+on a share, CDN or Bright Data request measures time to response headers.
+
+| Stage | What the bot checked |
+| --- | --- |
+| `share` | Anonymous share redirect. Legacy extractor timings use `share_resolve`. |
+| `page` | Public post data embedded in HTML |
+| `media_id` and `mobile_info` | Mobile oEmbed lookup and media details |
+| `embed` | Captioned embed page |
+| `post` and `graphql` | GraphQL preparation page and query |
+| `cdn` | Throttle during a media transfer from either provider |
+| `cobalt` and `brightdata` | Local provider cooldowns or a Bright Data API throttle |
+
+A `hit` means that stage succeeded. A `share` hit only confirms a redirect to
+a validated post or Reel. An `unresolved` share response yielded no usable
+target. At a media lookup stage, a hit means usable metadata was found.
+Check the final provider and delivery status separately to confirm the result.
+A `login_required` response is distinct
+from `access_denied` and `rate_limited`. A `cooldown` entry means the bot
+skipped the request locally and has no HTTP status. When Bright Data is
+throttled the bot appends its timing to the original Cobalt observations.
+Existing rows cannot be backfilled. The endpoint events omit
+URLs, account identifiers, cookies, request headers and response text.
 
 Run `uv run pytest -q tests/test_instagram_public.py` to verify with HTTP fixtures
 without calling either provider. Install FFmpeg and ffprobe for the video test.
