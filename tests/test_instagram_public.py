@@ -70,6 +70,7 @@ def http(monkeypatch):
         response = requests.Response()
         response.url = request.url
         response.status_code = status
+        response.elapsed = timedelta(milliseconds=127)
         response.headers.update(headers)
         payload = body if isinstance(body, bytes) else json.dumps(body).encode()
         response.raw = io.BytesIO(payload)
@@ -919,7 +920,9 @@ async def test_cdn_throttle_preserves_metadata_steps(http, tmp_path):
     with pytest.raises(InstagramPublicRateLimit):
         await downloader._acquire_instagram_media(REEL, tmp_path)
     data = downloader.last_provider_metrics.instagram_fast_endpoint_timings_json
-    assert [e["name"] for e in json.loads(data)] == ["media_id", "mobile_info", "cdn"]
+    stages = json.loads(data)
+    assert [e["name"] for e in stages] == ["media_id", "mobile_info", "cdn", "cdn"]
+    assert [e["duration_ms"] for e in stages[-2:]] == [127, 127]
     assert "private" not in data
 
 
@@ -1070,6 +1073,7 @@ async def test_share_throttle_and_skip_keep_their_origin(http, tmp_path):
             dl.last_provider_metrics.instagram_fast_endpoint_timings_json
         )
         assert (timing["name"], timing["status"]) == ("share", expected)
+        assert timing["duration_ms"] == (127 if expected == "rate_limited" else 0)
         assert timing.get("http_status") == (
             429 if expected == "rate_limited" else None
         )
@@ -1090,6 +1094,8 @@ async def test_public_page_limits_error_body_and_does_not_reuse_private_media(
             "too_large",
         ),
         (b"x" * 513, 200, "too_large"),
+        (b"<html>Denied</html>", 403, "access_denied"),
+        (b"", 401, "access_denied"),
         (page_html(page_item(user={"is_private": True})), 200, "miss"),
         (page_html(page_item(carousel_media_count=3)), 200, "miss"),
     ]:
@@ -1132,3 +1138,50 @@ worker.main()
     assert result.file_path.read_bytes() == photo
     (step,) = json.loads(dl.last_provider_metrics.instagram_fast_endpoint_timings_json)
     assert (step["name"], step["status"]) == ("page", "hit")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [None, True, 1.0])
+async def test_page_requires_explicit_integer_album_count(
+    count, monkeypatch, http, tmp_path, photo
+):
+    monkeypatch.setattr(settings, "IG_PUBLIC_PAGE_FIRST", True)
+    item = page_item(media_type=8, carousel_media=[page_item()])
+    if count is not None:
+        item["carousel_media_count"] = count
+    http.add(page_html(item))
+    http.add({"media_id": "123"})
+    http.add({"items": [page_item()]})
+    http.add(photo)
+    result = await VideoDownloader()._acquire_instagram_media(POST, tmp_path)
+    stages = json.loads(result.instagram_fast_endpoint_timings_json)
+    assert stages[0]["status"] == "miss" and stages[-1]["name"] == "mobile_info"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["brightdata", "cobalt_brightdata"])
+async def test_paid_throttle_and_local_skip_preserve_prior_steps(
+    mode, http, monkeypatch, tmp_path, caplog
+):
+    monkeypatch.setattr(settings, "INSTAGRAM_PUBLIC_PROVIDER", mode)
+    caplog.set_level("INFO", logger=video_downloader.__name__)
+    if mode == "cobalt_brightdata":
+        http.add({}, 429)
+    http.add({"private": "hidden"}, 429, **{"Retry-After": "120"})
+    for status in ("rate_limited", "cooldown"):
+        dl = VideoDownloader()
+        with pytest.raises(InstagramPublicRateLimit) as exc:
+            await dl._acquire_instagram_media(POST, tmp_path)
+        events = json.loads(
+            dl.last_provider_metrics.instagram_fast_endpoint_timings_json
+        )
+        assert len(events) == (2 if mode == "cobalt_brightdata" else 1)
+        assert events[-1]["name"] == "brightdata"
+        assert events[-1]["status"] == status
+        if status == "rate_limited":
+            assert events[-1]["http_status"] == 429 and events[-1]["duration_ms"] == 127
+            assert events[-1]["retry_after_seconds"] == 120
+        else:
+            assert events[-1]["duration_ms"] == 0 and "http_status" not in events[-1]
+        assert exc.value.endpoint_timings[-1] == events[-1]
+    assert '"name": "brightdata"' in caplog.text and "hidden" not in caplog.text

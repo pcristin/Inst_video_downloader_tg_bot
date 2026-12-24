@@ -50,7 +50,8 @@ def _complete(item: dict) -> bool:
         return (
             isinstance(parts, list)
             and 1 <= len(parts) <= 20
-            and item.get("carousel_media_count", len(parts)) == len(parts)
+            and type(item.get("carousel_media_count")) is int
+            and item["carousel_media_count"] == len(parts)
             and all(
                 isinstance(part, dict) and part.get("media_type") in (1, 2)
                 for part in parts

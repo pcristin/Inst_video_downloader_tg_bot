@@ -475,7 +475,10 @@ class InstagramFastExtractor:
                             body.extend(chunk)
                         if status in (401, 403):
                             timing["status"] = "access_denied"
-                            data = json.loads(body)
+                            try:
+                                data = json.loads(body)
+                            except (ValueError, RecursionError):
+                                return "", []
                             message = (
                                 data.get("message") if isinstance(data, dict) else None
                             )

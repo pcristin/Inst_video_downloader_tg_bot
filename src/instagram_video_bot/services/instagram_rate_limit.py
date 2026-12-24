@@ -42,6 +42,7 @@ class InstagramPublicRateLimit(DownloadError):
                 "name": name,
                 "status": "rate_limited",
                 "http_status": response.status_code,
+                "duration_ms": max(0, round(response.elapsed.total_seconds() * 1000)),
                 "retry_after_seconds": error.retry_after_seconds,
             }
         ]

@@ -471,6 +471,14 @@ class VideoDownloader:
                     metrics.instagram_fast_endpoint_timings_json = json.dumps(
                         getattr(error, "endpoint_timings", [])
                     )
+                elif isinstance(error, InstagramPublicRateLimit):
+                    # A paid API or CDN throttle must not replace the original
+                    # Cobalt observations. Log just the additional events here.
+                    previous = json.loads(metrics.instagram_fast_endpoint_timings_json or "[]")
+                    metrics.instagram_fast_endpoint_timings_json = json.dumps(
+                        previous + error.endpoint_timings
+                    )
+                    logger.info("Instagram public endpoints %s", json.dumps(error.endpoint_timings))
                 logger.warning(
                     "Instagram %s attempt failed (%s)", provider, type(error).__name__
                 )
