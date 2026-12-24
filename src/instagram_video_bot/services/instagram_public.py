@@ -20,6 +20,7 @@ from .download_models import (
 )
 from .instagram_brightdata import resolve_brightdata_post
 from .instagram_fast_extractor import ExtractedMedia, InstagramFastExtractor
+from .instagram_page import is_instagram_cdn_url
 from .instagram_rate_limit import InstagramPublicRateLimit
 from .media_metadata import probe_video_metadata
 from .request_parser import RequestParser
@@ -30,10 +31,6 @@ _POST = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 _SHARE = re.compile(r"/share/(?:p/|reel/)?[A-Za-z0-9_-]+/?", re.IGNORECASE | re.ASCII)
-_CDN = re.compile(
-    r"https://(?:[a-z0-9-]+\.)*(?:cdninstagram\.com|fbcdn\.net)(?::443)?/[^\s\\]+",
-    re.IGNORECASE | re.ASCII,
-)
 
 
 def public_post_url(url: str) -> str | None:
@@ -90,7 +87,7 @@ def resolve_public_share(url: str) -> str:
                 ),
             ) as response:
                 if InstagramFastExtractor.is_public_throttle(response, stream=False):
-                    raise InstagramPublicRateLimit(response.headers.get("Retry-After"))
+                    raise InstagramPublicRateLimit.from_response("share", response)
                 if response.status_code >= 500:
                     raise DownloadError(
                         "Instagram share lookup temporarily unavailable"
@@ -118,10 +115,6 @@ def resolve_public_share(url: str) -> str:
         raise InstagramShareUnresolved() from None
 
 
-def is_instagram_cdn_url(url: object) -> bool:
-    return isinstance(url, str) and bool(_CDN.fullmatch(url))
-
-
 def _download_item(
     session, source: ExtractedMedia, path: Path, caption: str
 ) -> MediaItem:
@@ -138,7 +131,7 @@ def _download_item(
         timeout=(settings.IG_FAST_TIMEOUT_CONNECT, settings.IG_FAST_TIMEOUT_READ),
     ) as response:
         if response.status_code == 429:
-            raise InstagramPublicRateLimit(response.headers.get("Retry-After"))
+            raise InstagramPublicRateLimit.from_response("cdn", response)
         if response.status_code != 200:
             raise DownloadError("Instagram media transfer failed")
         length = int(response.headers.get("Content-Length", 0))
@@ -194,7 +187,9 @@ def download_public_post(provider: str, url: str, output_dir: Path) -> VideoInfo
                 ),
             )
             with extractor.session:
-                caption, sources = extractor.resolve_public_post(shortcode)
+                caption, sources = extractor.resolve_public_post(
+                    shortcode, require_video="/reel/" in canonical
+                )
             timings = json.dumps(extractor.last_endpoint_timings)
         elif provider == "brightdata":
             caption, sources = resolve_brightdata_post(canonical)
@@ -219,6 +214,10 @@ def download_public_post(provider: str, url: str, output_dir: Path) -> VideoInfo
                 suffix = ".mp4" if source.media_type == "video" else ".image"
                 path = output_dir / f"instagram_{shortcode}_{index}{suffix}"
                 items.append(_download_item(session, source, path, caption))
+    except InstagramPublicRateLimit as error:
+        if timings:
+            error.endpoint_timings = json.loads(timings) + error.endpoint_timings
+        raise
     except (requests.Timeout, TimeoutError):
         raise DownloadError("Instagram media timed out") from None
     except (

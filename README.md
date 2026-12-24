@@ -322,6 +322,19 @@ It uses oEmbed and mobile metadata, then embedded page data and GraphQL.
 It runs in the existing bot workers without Node.js, a Cobalt server, or
 upstream JavaScript. Instagram can throttle these public requests.
 
+The Bright Data Compose overlay sets `IG_PUBLIC_PAGE_FIRST=true` by default.
+Outside this overlay the setting defaults to false. When enabled, the Cobalt
+worker first reads the public post page using the approach used by
+[Instaloader](https://github.com/instaloader/instaloader/blob/master/instaloader/structures.py).
+This implementation uses the bot's existing Python dependencies. It reads up
+to 4 MiB of HTML without following redirects. Only the logged-out media object
+matching the requested shortcode is eligible. Incomplete albums and missing
+video sources are rejected. A miss continues to the existing Cobalt lookups.
+A throttle stops the public attempt and respects the existing cooldown.
+Bright Data remains the last resort in `cobalt_brightdata` mode. Set
+`IG_PUBLIC_PAGE_FIRST=false` in the Compose environment and recreate the bot
+to restore the previous lookup order.
+
 The three account-free modes cover direct post and Reel links in chat and inline,
 including `/reels/`, `/tv/` and username-prefixed post links. They also handle
 `/share/`, `/share/p/` and `/share/reel/` links. These modes skip saved sessions,
@@ -388,6 +401,18 @@ budget. It downloads media from Instagram CDN links separately and validates
 the files before Telegram processing. An API response can be billable even
 if the CDN transfer fails. Check `performance_metrics.instagram_success_path`
 for `cobalt` or `brightdata` and `instagram_fast_status` for the first attempt.
+
+For chat jobs, inspect `performance_metrics.instagram_fast_endpoint_timings_json`.
+The same Cobalt observations appear in bot logs at INFO under
+`Instagram public endpoints` for both chat and inline requests. Each entry
+uses a fixed stage name, outcome and optional timing, HTTP status and retry
+delay. `page` is the anonymous page lookup, `media_id` is oEmbed, and
+`post` is the GraphQL preparation request. A `hit` means the stage returned
+usable metadata. Check the final provider separately to confirm a download.
+A `login_required` response is distinct from a `rate_limited` response.
+A `cooldown` entry means the bot skipped the request locally, so it has no
+HTTP status. Existing rows cannot be backfilled. The endpoint events omit
+URLs, account identifiers, cookies, request headers and response text.
 
 Run `uv run pytest -q tests/test_instagram_public.py` to verify with HTTP fixtures
 without calling either provider. Install FFmpeg and ffprobe for the video test.

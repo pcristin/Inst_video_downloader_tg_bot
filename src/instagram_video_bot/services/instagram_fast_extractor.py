@@ -11,7 +11,7 @@ import random
 import re
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +22,7 @@ from urllib.parse import quote, urlparse
 import requests
 
 from ..config.settings import settings
+from .instagram_page import MAX_PAGE_BYTES, is_instagram_cdn_url, public_page_item
 from .instagram_rate_limit import InstagramPublicRateLimit
 from .instagram_auth_pool import (
     InstagramAuthContext,
@@ -89,6 +90,7 @@ class _FastAttemptState:
     """Per-extraction timing and budget state."""
 
     budget_deadline: float
+    active_endpoint: dict[str, Any] | None = None
     endpoint_timings: list[dict[str, Any]] = field(default_factory=list)
     budget_exhausted: bool = False
 
@@ -191,25 +193,50 @@ class InstagramFastExtractor:
         self,
         name: str,
         auth_context: Optional[InstagramAuthContext] = None,
-    ) -> Iterator[None]:
+    ) -> Iterator[dict[str, Any]]:
         self._ensure_budget()
+        state = self._current_attempt_state()
         started_at = perf_counter()
-        status = "failed"
+        timing: dict[str, Any] = {"name": name}
+        if auth_context:
+            timing["auth_kind"] = auth_context.kind
+        state.active_endpoint = timing
         try:
-            yield
-            status = "miss"
-        except Exception:
-            status = "failed"
+            yield timing
+            timing.setdefault("status", "miss")
+        except InstagramPublicRateLimit as error:
+            timing.update(
+                status="rate_limited", retry_after_seconds=error.retry_after_seconds
+            )
             raise
         finally:
-            timing = {
-                "name": name,
-                "status": status,
-                "duration_ms": max(0, round((perf_counter() - started_at) * 1000)),
-            }
-            if auth_context:
-                timing["auth_kind"] = auth_context.kind
-            self._current_attempt_state().endpoint_timings.append(timing)
+            timing.setdefault("status", "failed")
+            timing["duration_ms"] = max(0, round((perf_counter() - started_at) * 1000))
+            state.endpoint_timings.append(timing)
+            state.active_endpoint = None
+
+    def _record_public_response(self, response: requests.Response) -> None:
+        """Keep numeric status and closed categories only, never response text."""
+        timing = self._current_attempt_state().active_endpoint
+        if timing is None:
+            return
+        status = response.status_code
+        timing["http_status"] = status
+        target = (
+            response.headers.get("Location") if response.is_redirect else response.url
+        )
+        if "/accounts/login" in (target or "").split("?", 1)[0]:
+            timing["status"] = "login_required"
+        elif status in (401, 403):
+            timing["status"] = "access_denied"
+            try:
+                data = response.json()
+            except ValueError:
+                return
+            if isinstance(data, dict) and data.get("message") == "login_required":
+                timing["status"] = "login_required"
+        elif status >= 400:
+            timing["status"] = "http_error"
 
     def is_story_url(self, url: str) -> bool:
         """Return whether URL points to a story route."""
@@ -408,12 +435,97 @@ class InstagramFastExtractor:
 
         raise InstagramFastExtractorError("Could not resolve share URL")
 
-    def resolve_public_post(self, shortcode: str) -> tuple[str, list[ExtractedMedia]]:
+    def _public_page_media(
+        self, shortcode: str, require_video: bool
+    ) -> tuple[str, list[ExtractedMedia]]:
+        # Keep the anonymous page session separate from mobile and web fallbacks.
+        with self._timed_endpoint("page") as timing:
+            headers = {
+                "User-Agent": self.WEB_USER_AGENT,
+                "Accept": "text/html",
+                "Sec-Fetch-Dest": "document",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Site": "none",
+            }
+            try:
+                with requests.Session() as session:
+                    session.trust_env = False
+                    with session.get(
+                        f"https://www.instagram.com/p/{shortcode}/",
+                        headers=headers,
+                        timeout=self.metadata_timeout,
+                        allow_redirects=False,
+                        stream=True,
+                    ) as response:
+                        status = response.status_code
+                        timing["http_status"] = status
+                        if status == 429:
+                            raise InstagramPublicRateLimit(
+                                response.headers.get("Retry-After")
+                            )
+                        if status not in (200, 401, 403):
+                            self._record_public_response(response)
+                            return "", []
+                        body = bytearray()
+                        for chunk in response.iter_content(65536):
+                            self._ensure_budget()
+                            if len(body) + len(chunk) > MAX_PAGE_BYTES:
+                                timing["status"] = "too_large"
+                                return "", []
+                            body.extend(chunk)
+                        if status in (401, 403):
+                            timing["status"] = "access_denied"
+                            data = json.loads(body)
+                            message = (
+                                data.get("message") if isinstance(data, dict) else None
+                            )
+                            if self._wait_message(message):
+                                raise InstagramPublicRateLimit(
+                                    response.headers.get("Retry-After")
+                                )
+                            if message == "login_required":
+                                timing["status"] = "login_required"
+                            return "", []
+                item = public_page_item(bytes(body), shortcode)
+                caption, items = self._parse_mobile_item(item)
+                if not items or not all(is_instagram_cdn_url(m.url) for m in items):
+                    return "", []
+                if require_video and items[0].media_type != "video":
+                    return "", []
+                timing["status"] = "hit"
+                return caption, items
+            except requests.Timeout:
+                timing["status"] = "timeout"
+            except requests.RequestException:
+                timing["status"] = "failed"
+            except (
+                ValueError,
+                TypeError,
+                OverflowError,
+                RecursionError,
+                AssertionError,
+            ):
+                timing["status"] = "invalid"
+        return "", []
+
+    def resolve_public_post(
+        self, shortcode: str, *, require_video: bool = False
+    ) -> tuple[str, list[ExtractedMedia]]:
         """Resolve public metadata only, following Cobalt's post lookup order."""
         state = self._new_attempt_state()
         token = self._attempt_state.set(state)
         try:
-            return self._extract_post(shortcode, f"https://www.instagram.com/p/{shortcode}/")
+            if self.public_only and settings.IG_PUBLIC_PAGE_FIRST:
+                caption, items = self._public_page_media(shortcode, require_video)
+                self._ensure_budget()
+                if items:
+                    return caption, items
+            return self._extract_post(
+                shortcode, f"https://www.instagram.com/p/{shortcode}/"
+            )
+        except InstagramPublicRateLimit as error:
+            error.endpoint_timings = list(state.endpoint_timings)
+            raise
         except InstagramFastExtractorError as error:
             raise self._attach_attempt_state(error, state)
         finally:
@@ -477,7 +589,8 @@ class InstagramFastExtractor:
 
         if (
             auth_context
-            and self._sent_auth_context(self._web_headers(auth_context), auth_context) is None
+            and self._sent_auth_context(self._web_headers(auth_context), auth_context)
+            is None
         ):
             raise InstagramFastExtractorError(
                 "Auth context cannot be sent to web endpoints"
@@ -495,7 +608,11 @@ class InstagramFastExtractor:
             self._current_attempt_state().endpoint_timings[-1]["status"] = "hit"
             return caption, items
 
-        with self._timed_endpoint("graphql", auth_context):
+        with (
+            nullcontext()
+            if self.public_only
+            else self._timed_endpoint("graphql", auth_context)
+        ):
             gql_data = (
                 self._request_graphql_data(shortcode, auth_context)
                 if auth_context
@@ -591,13 +708,14 @@ class InstagramFastExtractor:
         request_kwargs: dict[str, Any] = (
             {"auth_context": sent_auth_context} if sent_auth_context else {}
         )
-        post_response = self._request_raw(
-            "GET",
-            post_url,
-            headers=headers,
-            timeout=self.metadata_timeout,
-            **request_kwargs,
-        )
+        with self._timed_endpoint("post") if self.public_only else nullcontext():
+            post_response = self._request_raw(
+                "GET",
+                post_url,
+                headers=headers,
+                timeout=self.metadata_timeout,
+                **request_kwargs,
+            )
         if post_response is None or not post_response.text:
             return {}
 
@@ -633,14 +751,15 @@ class InstagramFastExtractor:
             "doc_id": "8845758582119845",
         }
 
-        data = self._request_json(
-            method="POST",
-            url="https://www.instagram.com/graphql/query",
-            headers=headers,
-            data=payload,
-            timeout=self.metadata_timeout,
-            **request_kwargs,
-        )
+        with self._timed_endpoint("graphql") if self.public_only else nullcontext():
+            data = self._request_json(
+                method="POST",
+                url="https://www.instagram.com/graphql/query",
+                headers=headers,
+                data=payload,
+                timeout=self.metadata_timeout,
+                **request_kwargs,
+            )
         if isinstance(data, dict) and isinstance(data.get("data"), dict):
             return data["data"]
         return {}
@@ -1149,6 +1268,8 @@ class InstagramFastExtractor:
                 allow_redirects=allow_redirects,
                 proxies=proxies,
             )
+            if self.public_only:
+                self._record_public_response(response)
             if not auth_context and self.is_public_throttle(response, stream):
                 retry_after = response.headers.get("Retry-After")
                 response.close()
@@ -1166,6 +1287,9 @@ class InstagramFastExtractor:
         except (_InstagramAuthContextUnavailable, InstagramPublicRateLimit):
             raise
         except Exception as exc:
+            timing = self._current_attempt_state().active_endpoint if self.public_only else None
+            if timing is not None:
+                timing.setdefault("status", "timeout" if isinstance(exc, requests.Timeout) else "failed")
             parsed_url = urlparse(url)
             safe_url = f"{parsed_url.scheme}://{parsed_url.netloc}{parsed_url.path}"
             logger.debug(
@@ -1195,7 +1319,11 @@ class InstagramFastExtractor:
             return False
         if not isinstance(payload, dict):
             return False
-        message = str(payload.get("message", "")).strip().lower()
+        return InstagramFastExtractor._wait_message(payload.get("message"))
+
+    @staticmethod
+    def _wait_message(value: object) -> bool:
+        message = value.strip().lower() if isinstance(value, str) else ""
         return message.startswith("please wait") or message == "rate_limited"
 
     def _mark_auth_cooldown_from_response(

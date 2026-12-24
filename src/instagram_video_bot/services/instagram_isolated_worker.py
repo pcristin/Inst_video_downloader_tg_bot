@@ -49,10 +49,15 @@ def decode_result(data: dict[str, Any] | None) -> VideoInfo | None:
 def decode_error(response: dict[str, Any]) -> Exception:
     error_type = response.get("error_type")
     message = str(response.get("message", "Instagram worker failed"))
-    if error_type == "InstagramPublicRateLimit":
-        return InstagramPublicRateLimit(response.get("retry_after_seconds"))
-    if error_type == "BrightDataRateLimit":
-        return BrightDataRateLimit(response.get("retry_after_seconds"))
+    if error_type in ("InstagramPublicRateLimit", "BrightDataRateLimit"):
+        cls = (
+            BrightDataRateLimit
+            if error_type == "BrightDataRateLimit"
+            else InstagramPublicRateLimit
+        )
+        limit = cls(response.get("retry_after_seconds"))
+        limit.endpoint_timings = response.get("endpoint_timings", [])
+        return limit
     if error_type == "InstagramMediaUnavailable":
         return InstagramMediaUnavailable()
     if error_type == "InstagramShareUnresolved":
@@ -242,6 +247,7 @@ def main() -> None:
         }
         if isinstance(error, InstagramPublicRateLimit):
             response["retry_after_seconds"] = error.retry_after_seconds
+            response["endpoint_timings"] = error.endpoint_timings
         if isinstance(error, InstagramFastExtractorError):
             response.update(
                 error_type="InstagramFastExtractorError",

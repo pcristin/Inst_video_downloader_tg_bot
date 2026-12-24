@@ -411,6 +411,10 @@ class VideoDownloader:
                         partial(resolve_public_share, share)
                     )
         except DownloadError as error:
+            if isinstance(error, InstagramPublicRateLimit):
+                timings = json.dumps(error.endpoint_timings)
+                self.last_provider_metrics.instagram_fast_endpoint_timings_json = timings
+                logger.info("Instagram public endpoints %s", timings)
             failure = classify_failure(error, stage=FailureStage.ACQUISITION)
             self.last_provider_metrics.failure_class = failure.reason.value
             raise
@@ -496,6 +500,10 @@ class VideoDownloader:
                 if provider == "cobalt":
                     metrics.instagram_fast_duration_ms = round(
                         (perf_counter() - started) * 1000
+                    )
+                    logger.info(
+                        "Instagram public endpoints %s",
+                        metrics.instagram_fast_endpoint_timings_json or "[]",
                     )
                 if not succeeded:
                     shutil.rmtree(attempt_dir, ignore_errors=True)
