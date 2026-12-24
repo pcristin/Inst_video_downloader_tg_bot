@@ -25,6 +25,8 @@ class _Cooldown:
 # A Bright Data API quota is independent of public Instagram throttling.
 _instagram = _Cooldown()
 _brightdata = _Cooldown()
+# A share redirect reads only Location. It never calls a media endpoint.
+_share_redirect = _Cooldown()
 
 
 class InstagramPublicRateLimit(DownloadError):
@@ -55,9 +57,11 @@ class BrightDataRateLimit(InstagramPublicRateLimit):
 
 
 @contextmanager
-def public_instagram_request(*, brightdata: bool = False):
+def public_instagram_request(*, brightdata: bool = False, share_redirect: bool = False):
     """Check cooldown after waiting for a provider slot, before starting a worker."""
     cooldown = _brightdata if brightdata else _instagram
+    if share_redirect:
+        cooldown = _share_redirect
     loop = asyncio.get_running_loop()
     probe = loop in cooldown.retry_at
     if probe:
@@ -71,11 +75,13 @@ def public_instagram_request(*, brightdata: bool = False):
     except InstagramPublicRateLimit as error:
         # A direct CDN transfer can be throttled even after a successful lookup.
         affected = _brightdata if isinstance(error, BrightDataRateLimit) else _instagram
+        if share_redirect:
+            affected = _share_redirect
         deadline = time.monotonic() + error.retry_after_seconds
         affected.retry_at[loop] = max(affected.retry_at.get(loop, 0), deadline)
         logger.warning(
             "%s limited public downloads for %d seconds",
-            error.provider,
+            "Instagram share resolver" if share_redirect else error.provider,
             error.retry_after_seconds,
         )
         raise

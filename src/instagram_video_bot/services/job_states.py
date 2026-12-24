@@ -7,7 +7,11 @@ from enum import Enum
 
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
 
-from .download_models import AuthenticationError, InstagramMediaUnavailable
+from .download_models import (
+    AuthenticationError,
+    InstagramMediaUnavailable,
+    InstagramShareUnresolved,
+)
 from .telegram_media_retry import is_retriable_telegram_delivery_error
 
 
@@ -27,6 +31,7 @@ class FailureReason(str, Enum):
     UNSUPPORTED_URL = "unsupported_url"
     AUTHENTICATION_REQUIRED = "authentication_required"
     MEDIA_UNAVAILABLE = "media_unavailable"
+    SHARE_UNRESOLVED = "share_unresolved"
     FILE_TOO_LARGE = "file_too_large"
     PROVIDER_RATE_LIMITED = "provider_rate_limited"
     PROVIDER_TIMEOUT = "provider_timeout"
@@ -63,6 +68,8 @@ def classify_failure(
         return FailureDetails(FailureReason.DELIVERY_AMBIGUOUS, retryable=False)
     if stage is FailureStage.DELIVERY and isinstance(error, BadRequest):
         return FailureDetails(FailureReason.TELEGRAM_DELIVERY, retryable=False)
+    if isinstance(error, InstagramShareUnresolved):
+        return FailureDetails(FailureReason.SHARE_UNRESOLVED, retryable=False)
 
     text = str(error).lower()
     class_name = error.__class__.__name__.lower()

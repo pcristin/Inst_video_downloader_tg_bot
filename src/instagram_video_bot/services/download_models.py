@@ -77,6 +77,13 @@ class DownloadError(VideoDownloadError):
     """Raised when media download fails."""
 
 
+class InstagramShareUnresolved(DownloadError):
+    """A share link did not identify a post or Reel."""
+
+    def __init__(self) -> None:
+        super().__init__("Instagram share link could not be resolved")
+
+
 class InstagramMediaUnavailable(DownloadError):
     """The provider explicitly reported an inaccessible post."""
 

@@ -23,6 +23,7 @@ from src.instagram_video_bot.services import (
     video_downloader,
 )
 from src.instagram_video_bot.services.download_models import DownloadError
+from src.instagram_video_bot.services.chaos_text import ChaosText
 from src.instagram_video_bot.services.instagram_delivery_race import race_available
 from src.instagram_video_bot.services.instagram_fast_extractor import (
     InstagramFastExtractor,
@@ -55,7 +56,7 @@ def http(monkeypatch):
     def send(session, request, **kwargs):
         seen.append(request)
         assert not session.trust_env
-        if request.url.startswith((API, VIDEO, PHOTO)):
+        if request.url.startswith((API, VIDEO, PHOTO)) or "/share/" in request.url:
             assert not kwargs["allow_redirects"]
         if not pending:
             pytest.fail("Unexpected HTTP request")
@@ -80,6 +81,11 @@ def http(monkeypatch):
     monkeypatch.setattr(settings, "IG_FAST_MIN_DELAY_BETWEEN_DOWNLOADS", 0)
     monkeypatch.setattr(
         video_downloader, "get_account_manager", lambda: pytest.fail("Account access")
+    )
+    monkeypatch.setattr(
+        video_downloader.InstagramProviderAdapter,
+        "download_with_fast_method",
+        lambda *args: pytest.fail("Unexpected legacy Instagram download"),
     )
     return SimpleNamespace(add=add, seen=seen)
 
@@ -144,6 +150,196 @@ def test_only_normalized_post_urls_reach_providers():
     )
     assert public.public_post_url("https://elsewhere.test/p/Ab_1-2") is None
     assert public.public_post_url("https://name@instagram.com/p/Ab_1-2") is None
+
+
+@pytest.mark.asyncio
+async def test_shared_post_and_reel_reach_fallback_across_metadata_cooldown(
+    http, photo, video_probe, tmp_path
+):
+    # Two distinct share tokens, one fresh throttle and one active cooldown.
+    first = "https://www.instagram.com/share/First_token/"
+    second = "https://www.instagram.com/share/Second-token/"
+    http.add(b"", 302, Location=POST + "?igsh=private")
+    http.add({}, 429)
+    http.add([{"photos": [PHOTO]}])
+    http.add(photo)
+    http.add(b"", 302, Location=REEL + "?igsh=private")
+    http.add([{"video_url": VIDEO}])
+    http.add(FAKE_MP4)
+
+    downloader = VideoDownloader()
+    for url, kind in [(first, "photo"), (second, "video")]:
+        info = await downloader._acquire_instagram_media(
+            url + "?sender=private#fragment", tmp_path
+        )
+        assert info.primary_media_type == kind
+        assert info.instagram_success_path == "brightdata"
+        metrics = downloader.last_provider_metrics
+        assert metrics.instagram_fast_status == "rate_limited"
+        assert metrics.instagram_fallback_attempted
+        assert metrics.instagram_account_attempts == 0
+    assert len(http.seen) == 7
+    assert [http.seen[i].url for i in (0, 4)] == [first, second]
+    assert parse_qs(urlsplit(http.seen[1].url).query) == {"url": [POST]}
+    for i in (0, 1, 3, 4, 6):
+        assert not {"Authorization", "Cookie"}.intersection(http.seen[i].headers)
+    for i, target in [(2, POST), (5, REEL)]:
+        assert http.seen[i].url.startswith(API + "/scrape?")
+        assert json.loads(http.seen[i].body) == {"input": [{"url": target}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["p/", "reel/"])
+async def test_share_uses_redirect_target_not_token_and_can_finish_on_cobalt(
+    prefix, http, photo, tmp_path
+):
+    http.add(b"", 302, Location="/user/p/Ab_1-2/?tracking=private")
+    http.add({"media_id": "123"})
+    http.add({"items": [{"image_versions2": {"candidates": [{"url": PHOTO}]}}]})
+    http.add(photo)
+    result = await VideoDownloader()._acquire_instagram_media(
+        f"https://ddinstagram.com/share/{prefix}Short?private", tmp_path
+    )
+    assert result.instagram_success_path == "cobalt"
+    assert http.seen[0].url == f"https://www.instagram.com/share/{prefix}Short/"
+    assert parse_qs(urlsplit(http.seen[1].url).query) == {"url": [POST]}
+    assert not any(r.url.startswith(API) for r in http.seen)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://evil.example/p/Other/",
+        "https://user@www.instagram.com/p/Other/",
+        "//evil.example/reel/Other/",
+        "http://instagram.com/p/Other/",
+        "/accounts/login/?next=/p/Other/",
+        "/share/Another/",
+        "/stories/name/123/",
+        "/p/../Other/",
+        "/../p/Other/",
+        "/p/Short/",
+        "",
+    ],
+)
+async def test_untrusted_share_destination_stops_before_billing(
+    http, tmp_path, location
+):
+    http.add(b"", 302, Location=location)
+    with pytest.raises(DownloadError) as caught:
+        await VideoDownloader()._acquire_instagram_media(
+            "https://instagram.com/share/Short/", tmp_path
+        )
+    assert len(http.seen) == 1
+    assert "Short" not in str(caught.value)
+    failure = classify_failure(caught.value, stage=FailureStage.ACQUISITION)
+    assert failure.reason.value == "share_unresolved"
+    assert not failure.retryable
+    for language in ("en", "ru"):
+        message = ChaosText.failure(failure, language_code=language)
+        assert "/p/" in message and "/reel/" in message
+
+
+@pytest.mark.asyncio
+async def test_share_service_failure_is_transient_and_never_billable(http, tmp_path):
+    http.add(b"private text", 503)
+    downloader = VideoDownloader()
+    with pytest.raises(DownloadError) as caught:
+        await downloader._acquire_instagram_media(
+            "https://instagram.com/share/Short", tmp_path
+        )
+    failure = classify_failure(caught.value, stage=FailureStage.ACQUISITION)
+    assert failure.reason == FailureReason.PROVIDER_UNAVAILABLE
+    assert failure.retryable
+    assert downloader.last_provider_metrics.failure_class == "provider_unavailable"
+    assert len(http.seen) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403, 429])
+async def test_share_throttle_pauses_redirects_without_submitting_a_token(
+    http, tmp_path, status
+):
+    http.add(
+        {"message": "Please wait a few minutes."}, status, **{"Retry-After": "120"}
+    )
+    for token in ("First", "Second"):
+        with pytest.raises(InstagramPublicRateLimit) as caught:
+            await VideoDownloader()._acquire_instagram_media(
+                f"https://instagram.com/share/{token}/", tmp_path
+            )
+        assert 0 < caught.value.retry_after_seconds <= 120
+    assert len(http.seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_inline_twitter_username_share_does_not_trigger_instagram(
+    http, tmp_path, monkeypatch
+):
+    link = SimpleNamespace(
+        provider="twitter", original_url="https://x.com/share/status/123"
+    )
+
+    async def download(self, url, output_dir):
+        return SimpleNamespace(title="Twitter result")
+
+    monkeypatch.setattr(VideoDownloader, "download_video", download)
+    result = await TelegramBot._download_inline_video_with_retries(None, link, tmp_path)
+    assert result.title == "Twitter result"
+    assert not http.seen
+
+
+@pytest.mark.asyncio
+async def test_inline_shared_post_does_not_repeat_paid_submission(
+    http, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(settings, "INSTAGRAM_PUBLIC_PROVIDER", "brightdata")
+    monkeypatch.setattr(settings, "PROVIDER_TRANSIENT_RETRY_ATTEMPTS", 3)
+    http.add(b"", 302, Location=POST)
+    http.add(requests.Timeout("secret"))
+    link = SimpleNamespace(
+        provider="instagram", original_url="https://instagram.com/share/Short/"
+    )
+    with pytest.raises(DownloadError, match="timed out"):
+        await TelegramBot._download_inline_video_with_retries(None, link, tmp_path)
+    assert len(http.seen) == 2
+    assert json.loads(http.seen[1].body) == {"input": [{"url": POST}]}
+
+
+@pytest.mark.asyncio
+async def test_isolated_share_lookup_returns_only_a_validated_target(monkeypatch):
+    # Exercise the real subprocess protocol with the network replaced in the child.
+    script = """
+import io, requests
+from src.instagram_video_bot.services import instagram_isolated_worker
+def send(session, req, **kwargs):
+    assert not session.trust_env and not kwargs['allow_redirects']
+    assert not {'Authorization', 'Cookie'}.intersection(req.headers)
+    response = requests.Response()
+    response.status_code = 302
+    response.raw = io.BytesIO()
+    response.headers['Location'] = (
+        '/reel/Ab_1-2/?igsh=private' if req.url.endswith('/First/') else '/accounts/login/'
+    )
+    return response
+requests.Session.send = send
+instagram_isolated_worker.main()
+"""
+    monkeypatch.setattr(
+        worker, "worker_command", lambda: [worker.sys.executable, "-c", script]
+    )
+    monkeypatch.setattr(settings, "INSTAGRAM_ISOLATED_WORKERS_ENABLED", True)
+    downloader = VideoDownloader()
+    assert (
+        await downloader._resolve_public_share("https://instagram.com/share/First/")
+        == REEL
+    )
+    with pytest.raises(DownloadError) as caught:
+        await downloader._resolve_public_share("https://instagram.com/share/Second/")
+    failure = classify_failure(caught.value, stage=FailureStage.ACQUISITION)
+    assert failure.reason.value == "share_unresolved"
+    assert "Second" not in str(caught.value)
 
 
 @pytest.mark.asyncio

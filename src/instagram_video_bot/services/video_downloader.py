@@ -34,8 +34,14 @@ from .instagram_client import InstagramAuthError, InstagramClient, translate_ses
 from .instagram_auth_pool import load_configured_instagram_auth_pool
 from .instagram_fast_extractor import InstagramFastExtractor, InstagramFastExtractorError
 from .instagram_provider_runtime import InstagramProviderRuntime
-from .instagram_public import download_public_post, public_post_url
+from .instagram_public import (
+    download_public_post,
+    public_post_url,
+    public_share_url,
+    resolve_public_share,
+)
 from .instagram_rate_limit import InstagramPublicRateLimit, public_instagram_request
+from .job_states import FailureStage, classify_failure
 from .media_normalizer import normalize_instagram_media
 from .provider_adapters import (
     InstagramProviderAdapter,
@@ -255,6 +261,8 @@ class VideoDownloader:
         self.last_provider_metrics = ProviderExecutionMetrics(provider="instagram")
         if settings.INSTAGRAM_PUBLIC_PROVIDER != "legacy":
             canonical = public_post_url(url)
+            if not canonical and (share := public_share_url(url)):
+                canonical = await self._resolve_public_share(share)
             if canonical:
                 return await self._acquire_public_post(canonical, output_dir)
         lease_key = "instagram-fast"
@@ -384,6 +392,28 @@ class VideoDownloader:
         else:
             result = await self._download_with_single_account(url, output_dir, fast_error)
         return result
+
+    async def _resolve_public_share(self, share: str) -> str:
+        """Resolve the short URL before choosing a provider or leasing an account."""
+        await self._apply_instagram_throttle(
+            "instagram-share",
+            min_delay=self.fast_min_delay_between_downloads,
+            random_delay_range=self.fast_random_delay_range,
+        )
+        try:
+            async with self._instagram_provider_slot():
+                with public_instagram_request(share_redirect=True):
+                    if settings.INSTAGRAM_ISOLATED_WORKERS_ENABLED:
+                        return await instagram_isolated_worker.resolve_share_isolated(
+                            share
+                        )
+                    return await self._run_instagram_sync(
+                        partial(resolve_public_share, share)
+                    )
+        except DownloadError as error:
+            failure = classify_failure(error, stage=FailureStage.ACQUISITION)
+            self.last_provider_metrics.failure_class = failure.reason.value
+            raise
 
     async def _acquire_public_post(self, url: str, output_dir: Path) -> VideoInfo:
         """Try the configured account-free providers in order, once each."""

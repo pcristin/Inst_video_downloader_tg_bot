@@ -19,6 +19,7 @@ from .download_models import (
     AuthenticationError,
     DownloadError,
     InstagramMediaUnavailable,
+    InstagramShareUnresolved,
     MediaItem,
     VideoInfo,
 )
@@ -54,6 +55,8 @@ def decode_error(response: dict[str, Any]) -> Exception:
         return BrightDataRateLimit(response.get("retry_after_seconds"))
     if error_type == "InstagramMediaUnavailable":
         return InstagramMediaUnavailable()
+    if error_type == "InstagramShareUnresolved":
+        return InstagramShareUnresolved()
     if error_type == "InstagramFastExtractorError":
         error = InstagramFastExtractorError(message)
         error.endpoint_timings = response.get("endpoint_timings", [])
@@ -81,6 +84,29 @@ def worker_command() -> list[str]:
 async def run_isolated_instagram_operation(
     payload: dict[str, Any], *, timeout_seconds: float
 ) -> VideoInfo | None:
+    return decode_result(await _run_worker(payload, timeout_seconds=timeout_seconds))
+
+
+async def resolve_share_isolated(url: str) -> str:
+    """Use the metadata deadline for a redirect, with no media or account payload."""
+    from .instagram_public import public_post_url
+
+    result = await _run_worker(
+        {"action": "resolve_share", "url": url},
+        timeout_seconds=min(
+            settings.IG_PUBLIC_METADATA_TIMEOUT_SECONDS,
+            settings.INSTAGRAM_PROVIDER_TIMEOUT_SECONDS,
+        ),
+    )
+    target = result.get("canonical") if isinstance(result, dict) else None
+    if not isinstance(target, str) or public_post_url(target) != target:
+        raise InstagramShareUnresolved()
+    return target
+
+
+async def _run_worker(
+    payload: dict[str, Any], *, timeout_seconds: float
+) -> dict[str, Any] | None:
     """Run one provider call and kill its entire process group on timeout."""
     from .video_downloader import InstagramProviderTimeoutError
 
@@ -89,8 +115,12 @@ async def run_isolated_instagram_operation(
     ) as result_file:
         result_path = Path(result_file.name)
     phase_path = result_path.with_suffix(".phase")
-    pool = load_configured_instagram_auth_pool()
-    if payload.get("action") == "fast" and pool.health()["configured"]:
+    pool = (
+        load_configured_instagram_auth_pool()
+        if payload.get("action") == "fast"
+        else None
+    )
+    if pool is not None and pool.health()["configured"]:
         payload = {**payload, "auth_cooldowns": pool.export_cooldowns()}
     process: subprocess.Popen[bytes] | None = None
     try:
@@ -146,9 +176,10 @@ async def run_isolated_instagram_operation(
         finally:
             result_path.unlink(missing_ok=True)
             phase_path.unlink(missing_ok=True)
-    pool.import_cooldowns(response.get("auth_cooldowns", {}))
+    if pool is not None:
+        pool.import_cooldowns(response.get("auth_cooldowns", {}))
     if response.get("ok"):
-        return decode_result(response.get("result"))
+        return response.get("result")
     raise decode_error(response)
 
 
@@ -196,8 +227,13 @@ def main() -> None:
     try:
         payload = json.loads(sys.stdin.buffer.read())
         with redirect_stdout(sys.stderr):
-            result = execute_payload(payload)
-        response = {"ok": True, "result": encode_result(result)}
+            if payload.get("action") == "resolve_share":
+                from .instagram_public import resolve_public_share
+
+                result = {"canonical": resolve_public_share(payload["url"])}
+            else:
+                result = encode_result(execute_payload(payload))
+        response = {"ok": True, "result": result}
     except Exception as error:
         response = {
             "ok": False,
@@ -212,9 +248,10 @@ def main() -> None:
                 endpoint_timings=error.endpoint_timings,
                 budget_exhausted=error.budget_exhausted,
             )
-    response["auth_cooldowns"] = (
-        load_configured_instagram_auth_pool().export_cooldowns()
-    )
+    if payload.get("action") == "fast":
+        response["auth_cooldowns"] = (
+            load_configured_instagram_auth_pool().export_cooldowns()
+        )
     result_file = os.environ.get("IG_WORKER_RESULT_PATH") or payload.get("_result_file")
     if not result_file:
         raise RuntimeError("Missing Instagram worker result path")

@@ -30,7 +30,7 @@ from . import video_downloader as video_downloader_module
 from .async_state import call_state
 from .audio_conversion import AudioConversionError, convert_video_to_mp3
 from .chaos_text import ChaosText, TextContext
-from .download_models import InstagramMediaUnavailable
+from .download_models import InstagramMediaUnavailable, InstagramShareUnresolved
 from .inline_access import (
     build_inline_result_id,
     build_one_time_entitlement_result_id,
@@ -1813,7 +1813,9 @@ class TelegramBot:
                 return
 
             download_error_text = None
-            if limited or isinstance(exc, InstagramMediaUnavailable):
+            if limited or isinstance(
+                exc, (InstagramMediaUnavailable, InstagramShareUnresolved)
+            ):
                 download_error_text = ChaosText.failure(
                     classify_failure(exc, stage=FailureStage.ACQUISITION),
                     language_code="en",
@@ -1864,10 +1866,15 @@ class TelegramBot:
             else 1
         )
         # A timeout after submission can still produce a billable snapshot.
-        if settings.INSTAGRAM_PUBLIC_PROVIDER in ("brightdata", "cobalt_brightdata"):
-            from .instagram_public import public_post_url
+        if (
+            parsed_link.provider == "instagram"
+            and settings.INSTAGRAM_PUBLIC_PROVIDER
+            in ("brightdata", "cobalt_brightdata")
+        ):
+            from .instagram_public import public_post_url, public_share_url
 
-            if public_post_url(parsed_link.original_url):
+            url = parsed_link.original_url
+            if public_post_url(url) or public_share_url(url):
                 attempts = 1
         last_error: DownloadError | None = None
         for attempt in range(attempts):
@@ -1948,6 +1955,8 @@ class TelegramBot:
                 return "provider_rate_limited"
             if isinstance(error, InstagramMediaUnavailable):
                 return "media_unavailable"
+            if isinstance(error, InstagramShareUnresolved):
+                return "share_unresolved"
             return "download_failed"
         if failure_stage == "preflight":
             return "inline_delivery_failed"
@@ -2332,7 +2341,7 @@ class TelegramBot:
                 chaos_enabled=request_context.chaos_enabled,
                 language_code=request_context.language_code,
             )
-            logger.exception("Request failed for %s", request_context.original_url)
+            logger.exception("Request failed (%s)", failure.reason.value)
             if self.job_manager.is_delivery_request(job, request_context.request_id):
                 self.job_manager.mark_delivery_failed(
                     job, request_context.request_id, error

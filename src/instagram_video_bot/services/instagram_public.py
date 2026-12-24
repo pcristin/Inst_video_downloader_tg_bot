@@ -12,7 +12,12 @@ import requests
 from PIL import Image
 
 from ..config.settings import settings
-from .download_models import DownloadError, MediaItem, VideoInfo
+from .download_models import (
+    DownloadError,
+    InstagramShareUnresolved,
+    MediaItem,
+    VideoInfo,
+)
 from .instagram_brightdata import resolve_brightdata_post
 from .instagram_fast_extractor import ExtractedMedia, InstagramFastExtractor
 from .instagram_rate_limit import InstagramPublicRateLimit
@@ -21,9 +26,10 @@ from .request_parser import RequestParser
 from .telegram_media_files import effective_upload_limit_bytes
 
 _POST = re.compile(
-    r"/(?:(?!(?:share|stories)/)[A-Za-z0-9_.]+/)?(p|reel|reels|tv)/([A-Za-z0-9_-]+)/?",
+    r"/(?:(?!(?:share|stories|\.{1,2})/)[A-Za-z0-9_.]+/)?(p|reel|reels|tv)/([A-Za-z0-9_-]+)/?",
     re.IGNORECASE | re.ASCII,
 )
+_SHARE = re.compile(r"/share/(?:p/|reel/)?[A-Za-z0-9_-]+/?", re.IGNORECASE | re.ASCII)
 _CDN = re.compile(
     r"https://(?:[a-z0-9-]+\.)*(?:cdninstagram\.com|fbcdn\.net)(?::443)?/[^\s\\]+",
     re.IGNORECASE | re.ASCII,
@@ -46,6 +52,70 @@ def public_post_url(url: str) -> str | None:
         return None
     route = "p" if match[1].lower() == "p" else "reel"
     return f"https://www.instagram.com/{route}/{match[2]}/"
+
+
+def public_share_url(url: str) -> str | None:
+    """Strip tracking data and send share tokens only to Instagram itself."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        raise InstagramShareUnresolved() from None
+    if not parts.path.lower().startswith("/share/"):
+        return None
+    if (
+        parts.scheme not in ("http", "https")
+        or parts.netloc.lower() not in RequestParser.INSTAGRAM_HOSTS
+        or not _SHARE.fullmatch(parts.path)
+    ):
+        raise InstagramShareUnresolved()
+    return f"https://www.instagram.com{parts.path.rstrip('/')}/"
+
+
+def resolve_public_share(url: str) -> str:
+    """Read one redirect. Never follow a login page or treat a token as a shortcode."""
+    share = public_share_url(url)
+    if not share:
+        raise InstagramShareUnresolved()
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            with session.get(
+                share,
+                headers={"User-Agent": "curl/7.88.1"},
+                allow_redirects=False,
+                stream=True,
+                timeout=(
+                    settings.IG_FAST_METADATA_TIMEOUT_CONNECT_SECONDS,
+                    settings.IG_FAST_METADATA_TIMEOUT_READ_SECONDS,
+                ),
+            ) as response:
+                if InstagramFastExtractor.is_public_throttle(response, stream=False):
+                    raise InstagramPublicRateLimit(response.headers.get("Retry-After"))
+                if response.status_code >= 500:
+                    raise DownloadError(
+                        "Instagram share lookup temporarily unavailable"
+                    )
+                if not response.is_redirect:
+                    raise InstagramShareUnresolved()
+                target = response.headers["Location"]
+        if target.startswith("/") and not target.startswith("//"):
+            target = "https://www.instagram.com" + target
+        parts = urlsplit(target)
+        if parts.scheme != "https" or parts.netloc.lower() not in {
+            "instagram.com",
+            "www.instagram.com",
+        }:
+            raise InstagramShareUnresolved()
+        canonical = public_post_url(target)
+        if not canonical or canonical.split("/")[-2] == share.split("/")[-2]:
+            raise InstagramShareUnresolved()
+        return canonical
+    except requests.Timeout:
+        raise DownloadError("Instagram share lookup timed out") from None
+    except requests.RequestException:
+        raise DownloadError("Instagram share lookup temporarily unavailable") from None
+    except ValueError:
+        raise InstagramShareUnresolved() from None
 
 
 def is_instagram_cdn_url(url: object) -> bool:

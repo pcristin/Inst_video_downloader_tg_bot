@@ -323,10 +323,19 @@ It runs in the existing bot workers without Node.js, a Cobalt server, or
 upstream JavaScript. Instagram can throttle these public requests.
 
 The three account-free modes cover direct post and Reel links in chat and inline,
-including `/reels/`, `/tv/` and username-prefixed post links. They skip saved
-sessions, configured Instagram cookies and parallel account attempts for these
-links. Stories and `/share/` links keep the legacy workflow. A private post can
-have the same URL shape as a public post and may fail in account-free modes.
+including `/reels/`, `/tv/` and username-prefixed post links. They also handle
+`/share/`, `/share/p/` and `/share/reel/` links. These modes skip saved sessions,
+configured Instagram cookies and parallel account attempts for those links.
+Stories still use the legacy workflow. A private post can have the same URL
+shape as a public post and may fail in account-free modes.
+
+For a share link, the bot reads one anonymous redirect from Instagram. It
+accepts only an Instagram post or Reel destination and removes tracking
+parameters. Only the resulting canonical link can go to Bright Data. If
+Instagram returns a login page or an unrecognized destination, the bot asks
+for a direct link. Share redirects have their own cooldown and honor
+`Retry-After`. A metadata cooldown still skips Cobalt after the redirect
+and allows the configured fallback to handle the resolved post.
 
 Public metadata requests, Bright Data API calls and media transfers connect
 directly. They ignore the bot's proxy pool and environment proxy variables.
@@ -545,7 +554,7 @@ separate job state, not confirmation of delivery. Failed/unknown/cancelled
 requests are counted separately from successful latency percentiles. Historical
 rows without receipt measurements are not backfilled with guessed durations.
 
-Public Instagram posts and reels first try one immediately eligible account
+In `legacy` mode, Instagram posts and reels first try one immediately eligible account
 with an existing saved session. This attempt has a 20-second acquisition budget,
 including provider-slot waits, throttling and session validation, and never
 starts a fresh login. Account leases, assigned proxies and ramp/cooldown rules

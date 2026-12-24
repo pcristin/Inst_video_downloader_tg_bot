@@ -1149,7 +1149,7 @@ class InstagramFastExtractor:
                 allow_redirects=allow_redirects,
                 proxies=proxies,
             )
-            if not auth_context and self._public_throttle(response, stream):
+            if not auth_context and self.is_public_throttle(response, stream):
                 retry_after = response.headers.get("Retry-After")
                 response.close()
                 raise InstagramPublicRateLimit(retry_after)
@@ -1182,7 +1182,7 @@ class InstagramFastExtractor:
                     close()
 
     @staticmethod
-    def _public_throttle(response: requests.Response, stream: bool) -> bool:
+    def is_public_throttle(response: requests.Response, stream: bool) -> bool:
         """Instagram can also report throttling as a 401 or 403 JSON error."""
         status = getattr(response, "status_code", None)
         if status == 429:

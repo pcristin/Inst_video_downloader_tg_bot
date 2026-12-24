@@ -301,6 +301,10 @@ class ChaosText:
                 FailureReason.MEDIA_UNAVAILABLE: (
                     "This media is private, removed, or unavailable."
                 ),
+                FailureReason.SHARE_UNRESOLVED: (
+                    "I couldn't open that Instagram share link. Open it in your browser "
+                    "and send the direct /p/ or /reel/ link."
+                ),
                 FailureReason.FILE_TOO_LARGE: "This file is too large for Telegram.",
                 FailureReason.PROVIDER_RATE_LIMITED: (
                     "The provider is rate-limited. You can retry later."
@@ -328,6 +332,10 @@ class ChaosText:
             ),
             FailureReason.MEDIA_UNAVAILABLE: (
                 "Это медиа закрыто, удалено или недоступно."
+            ),
+            FailureReason.SHARE_UNRESOLVED: (
+                "Не удалось открыть ссылку Instagram. Открой её в браузере "
+                "и пришли прямую ссылку с /p/ или /reel/."
             ),
             FailureReason.FILE_TOO_LARGE: "Этот файл слишком большой для Telegram.",
             FailureReason.PROVIDER_RATE_LIMITED: (
