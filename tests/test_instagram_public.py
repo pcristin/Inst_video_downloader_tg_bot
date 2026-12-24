@@ -340,11 +340,20 @@ instagram_isolated_worker.main()
         await downloader._resolve_public_share("https://instagram.com/share/First/")
         == REEL
     )
+    (hit,) = json.loads(
+        downloader.last_provider_metrics.instagram_fast_endpoint_timings_json
+    )
+    assert (hit["name"], hit["status"], hit["http_status"]) == ("share", "hit", 302)
+    downloader = VideoDownloader()
     with pytest.raises(DownloadError) as caught:
         await downloader._resolve_public_share("https://instagram.com/share/Second/")
     failure = classify_failure(caught.value, stage=FailureStage.ACQUISITION)
     assert failure.reason.value == "share_unresolved"
     assert "Second" not in str(caught.value)
+    data = downloader.last_provider_metrics.instagram_fast_endpoint_timings_json
+    (event,) = json.loads(data)
+    assert event["http_status"] == 302 and event["status"] == "login_required"
+    assert "private" not in data and "Second" not in data
 
 
 @pytest.mark.asyncio
@@ -1185,3 +1194,72 @@ async def test_paid_throttle_and_local_skip_preserve_prior_steps(
             assert events[-1]["duration_ms"] == 0 and "http_status" not in events[-1]
         assert exc.value.endpoint_timings[-1] == events[-1]
     assert '"name": "brightdata"' in caplog.text and "hidden" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "status,location,outcome",
+    [
+        (302, "https://invalid.example/p/Other/", "unresolved"),
+        (302, "/accounts/login/?private=1", "login_required"),
+        (200, "", "unresolved"),
+        (403, "", "access_denied"),
+        (503, "", "http_error"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_share_error_observation(
+    http, tmp_path, caplog, status, location, outcome
+):
+    caplog.set_level("INFO", logger=video_downloader.__name__)
+    http.add(b"", status, Location=location)
+    dl = VideoDownloader()
+    with pytest.raises(DownloadError):
+        await dl._acquire_instagram_media(
+            "https://instagram.com/share/Private/", tmp_path
+        )
+    data = dl.last_provider_metrics.instagram_fast_endpoint_timings_json
+    (event,) = json.loads(data)
+    assert event == {
+        "name": "share",
+        "status": outcome,
+        "duration_ms": 127,
+        "http_status": status,
+    }
+    assert outcome in caplog.text
+    assert "private" not in (data + caplog.text).lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["cobalt", "cobalt_brightdata", "brightdata"])
+async def test_redirect_timing_survives_provider_steps(
+    mode, http, photo, monkeypatch, tmp_path, caplog
+):
+    monkeypatch.setattr(settings, "INSTAGRAM_PUBLIC_PROVIDER", mode)
+    caplog.set_level("INFO", logger=video_downloader.__name__)
+    http.add(b"", 302, Location=POST + "?private")
+    if mode == "cobalt":
+        http.add({"media_id": "123"})
+        http.add({"items": [page_item()]})
+    elif mode == "cobalt_brightdata":
+        http.add({}, 429)
+        http.add([{"photos": [PHOTO]}])
+    else:
+        http.add([{"photos": [PHOTO]}])
+    http.add(photo)
+    dl = VideoDownloader()
+    await dl._acquire_instagram_media("https://instagram.com/share/Private/", tmp_path)
+    data = dl.last_provider_metrics.instagram_fast_endpoint_timings_json
+    share, *events = json.loads(data)
+    assert share == {
+        "name": "share",
+        "status": "hit",
+        "duration_ms": 127,
+        "http_status": 302,
+    }
+    assert [event["name"] for event in events] == {
+        "cobalt": ["media_id", "mobile_info"],
+        "cobalt_brightdata": ["media_id"],
+        "brightdata": [],
+    }[mode]
+    assert caplog.text.count('"name": "share"') == 1
+    assert "private" not in (data + caplog.text).lower()

@@ -68,11 +68,13 @@ def public_share_url(url: str) -> str | None:
     return f"https://www.instagram.com{parts.path.rstrip('/')}/"
 
 
-def resolve_public_share(url: str) -> str:
+def resolve_public_share(url: str, *, timing: dict | None = None) -> str:
     """Read one redirect. Never follow a login page or treat a token as a shortcode."""
     share = public_share_url(url)
     if not share:
         raise InstagramShareUnresolved()
+    if timing is None:
+        timing = {}
     try:
         with requests.Session() as session:
             session.trust_env = False
@@ -88,6 +90,12 @@ def resolve_public_share(url: str) -> str:
             ) as response:
                 if InstagramFastExtractor.is_public_throttle(response, stream=False):
                     raise InstagramPublicRateLimit.from_response("share", response)
+                timing.update(
+                    name="share",
+                    status="unresolved",
+                    duration_ms=max(0, round(response.elapsed.total_seconds() * 1000)),
+                )
+                InstagramFastExtractor.record_public_response_status(timing, response)
                 if response.status_code >= 500:
                     raise DownloadError(
                         "Instagram share lookup temporarily unavailable"
@@ -106,10 +114,13 @@ def resolve_public_share(url: str) -> str:
         canonical = public_post_url(target)
         if not canonical or canonical.split("/")[-2] == share.split("/")[-2]:
             raise InstagramShareUnresolved()
+        timing["status"] = "hit"
         return canonical
     except requests.Timeout:
+        timing["status"] = "timeout"
         raise DownloadError("Instagram share lookup timed out") from None
     except requests.RequestException:
+        timing["status"] = "failed"
         raise DownloadError("Instagram share lookup temporarily unavailable") from None
     except ValueError:
         raise InstagramShareUnresolved() from None

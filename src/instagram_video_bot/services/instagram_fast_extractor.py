@@ -218,8 +218,12 @@ class InstagramFastExtractor:
     def _record_public_response(self, response: requests.Response) -> None:
         """Keep numeric status and closed categories only, never response text."""
         timing = self._current_attempt_state().active_endpoint
-        if timing is None:
-            return
+        if timing is not None:
+            self.record_public_response_status(timing, response)
+
+    @staticmethod
+    def record_public_response_status(timing: dict, response: requests.Response) -> None:
+        """Use the same status categories for share redirects and media lookups."""
         status = response.status_code
         timing["http_status"] = status
         target = (

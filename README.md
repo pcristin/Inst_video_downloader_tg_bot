@@ -419,8 +419,11 @@ on a share, CDN or Bright Data request measures time to response headers.
 | `cdn` | Throttle during a media transfer from either provider |
 | `cobalt` and `brightdata` | Local provider cooldowns or a Bright Data API throttle |
 
-A `hit` means the stage returned usable metadata. Check the final provider
-separately to confirm a download. A `login_required` response is distinct
+A `hit` means that stage succeeded. A `share` hit only confirms a redirect to
+a validated post or Reel. An `unresolved` share response yielded no usable
+target. At a media lookup stage, a hit means usable metadata was found.
+Check the final provider and delivery status separately to confirm the result.
+A `login_required` response is distinct
 from `access_denied` and `rate_limited`. A `cooldown` entry means the bot
 skipped the request locally and has no HTTP status. When Bright Data is
 throttled the bot appends its timing to the original Cobalt observations.
