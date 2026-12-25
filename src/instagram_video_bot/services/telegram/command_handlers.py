@@ -7,9 +7,9 @@ from typing import Any
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from ..async_state import call_state
 from ..chaos_text import ChaosText
-from ..rich_text import RichText, command_reply_rich_text
-
+from ..rich_text import RichText, bold, command_reply_rich_text
 
 class TelegramCommandHandlers:
     """Handle standard Telegram commands for the bot facade."""
@@ -169,6 +169,24 @@ class TelegramCommandHandlers:
             )
         )
 
+    async def recap_command(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Show an on-demand weekly award without disclosing individual activity."""
+        if not update.message or not update.effective_chat:
+            return
+        store = self._bot.state_store
+        chat_id = update.effective_chat.id
+        language = self._bot._language_for_update(update)
+        if not store.ensure_group_settings(chat_id)["stats_enabled"]:
+            await update.message.reply_text(ChaosText.stats_disabled(language))
+            return
+        stats = await call_state(store.get_chat_recap, chat_id)
+        title, newline, body = ChaosText.recap(stats, language).partition("\n")
+        await self._reply_rich_text(
+            update.message, RichText.compose(bold(title), newline, body)
+        )
+
     async def chaos_command(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
@@ -176,19 +194,20 @@ class TelegramCommandHandlers:
         bot = self._bot
         if not update.message or not update.effective_chat or not update.effective_user:
             return
+        language = bot._language_for_update(update)
         action = (context.args[0] if context.args else "status").strip().lower()
         if action == "status":
             settings_row = bot.state_store.ensure_group_settings(
                 update.effective_chat.id
             )
             await update.message.reply_text(
-                ChaosText.chaos_status(settings_row["chaos_mode_enabled"])
+                ChaosText.chaos_status(settings_row["chaos_mode_enabled"], language)
             )
             return
 
         desired = bot._parse_toggle_arg(action)
         if desired is None:
-            await update.message.reply_text(ChaosText.chaos_usage())
+            await update.message.reply_text(ChaosText.chaos_usage(language))
             return
         if not await bot._require_chaos_admin(update, context):
             return
@@ -198,7 +217,7 @@ class TelegramCommandHandlers:
             chaos_mode_enabled=desired,
         )
         await update.message.reply_text(
-            ChaosText.chaos_updated(result["chaos_mode_enabled"])
+            ChaosText.chaos_updated(result["chaos_mode_enabled"], language)
         )
 
     async def quiet_command(

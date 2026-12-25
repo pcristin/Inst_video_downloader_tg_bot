@@ -62,6 +62,8 @@ class RequestParser:
     @classmethod
     def extract_supported_links(cls, text: str, limit: int) -> List[ParsedRequestLink]:
         """Return normalized supported links found in text."""
+        if limit <= 0:
+            return []
         seen: set[tuple[str, str]] = set()
         links: List[ParsedRequestLink] = []
         for match in cls.URL_PATTERN.finditer(text):
@@ -80,11 +82,15 @@ class RequestParser:
 
     @staticmethod
     def _strip_url(url: str) -> str:
-        return url.rstrip(".,!?)]}\"'")
+        return url.rstrip(".,!?)]}\"'»”’…")
 
     @classmethod
     def _parse_supported_url(cls, url: str) -> ParsedRequestLink | None:
-        parsed = urlparse(url.strip())
+        try:
+            parsed = urlparse(url.strip())
+        except ValueError:
+            # A malformed hostname should not discard later links in the message.
+            return None
         host = (parsed.hostname or "").lower()
         path = (parsed.path or "").rstrip("/")
         if not path:

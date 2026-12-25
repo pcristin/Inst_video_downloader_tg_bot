@@ -2,19 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import TYPE_CHECKING
 
 from .download_models import ProviderExecutionMetrics
 
 
-class ProviderMetricsStateStore(Protocol):
-    def record_download_metrics(self, job_id: str, **kwargs: Any) -> None:
-        """Persist download metrics for an existing job."""
-        ...
+if TYPE_CHECKING:
+    from .state_store import StateStore
 
 
 def record_provider_metrics(
-    state_store: ProviderMetricsStateStore,
+    state_store: StateStore,
     job_id: str,
     provider_metrics: ProviderExecutionMetrics | None,
     *,

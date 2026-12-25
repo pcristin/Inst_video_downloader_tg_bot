@@ -1,4 +1,4 @@
-"""Russian user-facing text for normal and chaos-mode bot responses."""
+"""English and Russian text for normal and chaos-mode bot responses."""
 
 from __future__ import annotations
 
@@ -19,14 +19,16 @@ class TextContext:
 
 
 class ChaosText:
-    """Build Russian Telegram text without coupling it to bot control flow."""
+    """Build Telegram text without coupling it to bot control flow."""
 
     @staticmethod
     def start(language_code: str = "ru") -> str:
         if language_code == "en":
             return (
-                "Hi! Send me a link and I will download the media here.\n\n"
-                "I support Instagram posts, reels, stories, Twitter/X posts, and YouTube Shorts.\n\n"
+                "Hi! Send me a link from Instagram, Twitter/X or YouTube Shorts. "
+                "I'll bring the media here.\n\n"
+                "Link already in the chat? Reply to it with /save. "
+                "Try 🪃 Boomerang under a video to make a reaction loop.\n\n"
                 "Useful commands:\n"
                 "- /help - usage help\n"
                 "- /formats - supported link examples\n"
@@ -34,14 +36,28 @@ class ChaosText:
                 "- /language en|ru - switch language"
             )
         return (
-            "Привет! Пришли ссылку - я скачаю медиа сюда.\n\n"
-            "Поддерживаю Instagram posts, reels, stories, Twitter/X posts и YouTube Shorts.\n\n"
+            "Привет! Пришли ссылку из Instagram, Twitter/X или YouTube Shorts. "
+            "Я скачаю медиа в этот чат.\n\n"
+            "Ссылка уже в чате? Ответь на неё командой /save. "
+            "А чтобы сделать гифку-реакцию, нажми «🪃 Бумеранг» под видео.\n\n"
             "Полезные команды:\n"
             "- /help - помощь\n"
             "- /formats - примеры ссылок\n"
             "- /status - статус очереди\n"
             "- /language en|ru - сменить язык"
         )
+
+    @staticmethod
+    def save_usage(language_code: str) -> str:
+        if language_code == "en":
+            return "Reply with /save to a message containing a link, or send /save followed by a link. See /formats for examples."
+        return "Ответь командой /save на сообщение со ссылкой или пришли ссылку после /save. Примеры — в /formats."
+
+    @staticmethod
+    def unsupported_link(language_code: str) -> str:
+        if language_code == "en":
+            return "I couldn't find a supported post in that link. Try an Instagram post, an X post or a YouTube Short. See /formats."
+        return "Не получилось распознать ссылку. Пришли публикацию из Instagram или X либо ролик YouTube Shorts. Примеры — в /formats."
 
     @staticmethod
     def language_usage(language_code: str = "ru") -> str:
@@ -58,47 +74,41 @@ class ChaosText:
     @staticmethod
     def help(chaos_enabled: bool, language_code: str = "ru") -> str:
         if language_code == "en":
-            chaos_line = (
-                "- /chaos status - chaos mode status: on"
-                if chaos_enabled
-                else "- /chaos status - chaos mode status: off"
-            )
             return (
-                "Send me a link - I will download the media to this chat.\n\n"
-                "Tap ✂️ Trim video on a video and reply with a range like 0:12–0:25. "
-                "For shortened captions, tap Read full caption.\n\n"
-                "Supported:\n"
-                "- Instagram posts, reels, stories\n"
-                "- Twitter/X status links\n"
-                "- YouTube Shorts\n\n"
+                "Send me an Instagram post, reel or story, a Twitter/X post or a YouTube Short. "
+                "Or reply with /save to a message containing a link.\n\n"
+                "Single videos:\n"
+                "- 🎵 Send audio gives you an MP3 while the video is cached.\n"
+                "- ✂️ Trim video keeps a range like 0:12–0:25 (up to 60s).\n"
+                "- 🎞 GIF loops silently. 🪃 Boomerang also plays backwards. "
+                "Reply with 0:05 for the next 3s or 0:05–0:11 for up to 6s.\n\n"
+                "Tap Expand description or Read full caption for longer text.\n\n"
                 "Commands:\n"
                 "- /formats - supported link examples\n"
                 "- /status - bot queue and health\n"
                 "- /cancel - cancel your latest request\n"
                 "- /stats - stats for this chat\n"
+                "- /recap - this chat’s weekly award\n"
                 "- /language en|ru - switch language\n"
-                f"{chaos_line}"
+                f"- /chaos on|off - playful replies (currently {'on' if chaos_enabled else 'off'})"
             )
-        chaos_line = (
-            "- /chaos status - статус режима хаоса: включен"
-            if chaos_enabled
-            else "- /chaos status - статус режима хаоса: выключен"
-        )
         return (
-            "Пришли ссылку - я скачаю медиа в этот чат.\n\n"
-            "Нажми «✂️ Обрезать видео» и укажи интервал, например 0:12–0:25. "
-            "Если подпись сокращена, нажми «Читать полностью».\n\n"
-            "Поддерживаю:\n"
-            "- Instagram posts, reels, stories\n"
-            "- Twitter/X status links\n"
-            "- YouTube Shorts\n\n"
+            "Пришли ссылку на пост, рилс или историю в Instagram, пост в Twitter/X "
+            "или ролик YouTube Shorts. Можно ответить командой /save на сообщение со ссылкой.\n\n"
+            "Кнопки под отдельным видео:\n"
+            "- 🎵 Аудио — получить MP3, пока видео в кэше.\n"
+            "- ✂️ Обрезать видео — оставить фрагмент до 60 секунд, например 0:12–0:25.\n"
+            "- 🎞 GIF — по кругу без звука. 🪃 Бумеранг — ещё и в обратную сторону. "
+            "Ответь 0:05 для трёх секунд или укажи интервал до шести секунд, например 0:05–0:11.\n\n"
+            "Для длинных подписей нажми «Развернуть описание» или «Читать полностью».\n\n"
             "Команды:\n"
             "- /formats - примеры поддерживаемых ссылок\n"
             "- /status - очередь и состояние бота\n"
             "- /cancel - отменить твой последний запрос\n"
             "- /stats - статистика этого чата\n"
+            "- /recap - награда чата за неделю\n"
             "- /language en|ru - сменить язык\n"
-            f"{chaos_line}"
+            f"- /chaos on|off - режим хаоса (сейчас {'включён' if chaos_enabled else 'выключен'})"
         )
 
     @staticmethod
@@ -113,10 +123,12 @@ class ChaosText:
         return (
             "Admin commands:\n"
             "/help - public usage help\n"
+            "/save - download links from a message by replying to it\n"
             "/formats - supported link formats\n"
             "/status - queue status for this chat\n"
             "/cancel - cancel your latest active request\n"
             "/stats - chat stats\n"
+            "/recap - seven-day chat award\n"
             "/chaos on|off|status - manage chat chaos mode\n"
             "/quiet on|off - toggle quiet mode for this chat\n"
             "/dupes on|off - toggle duplicate suppression for this chat\n"
@@ -358,6 +370,63 @@ class ChaosText:
         return messages[details.reason]
 
     @staticmethod
+    def recap(stats: dict[str, int], language_code: str) -> str:
+        """Give the chat a weekly award based on aggregate activity only."""
+        ru = language_code == "ru"
+        downloads, links = stats["downloads"], stats["links"]
+        days, platforms = stats["days"], stats["platforms"]
+        if not downloads:
+            if ru:
+                return "🎬 Пока нет скачиваний за последние 7 дней.\nПришли ссылку — устроим премьеру!"
+            return "🎬 No downloads in the last 7 days.\nSend a link to kick off the premiere!"
+        if days == 7:
+            title = "📺 Ежедневный сериал" if ru else "📺 Daily soap opera"
+            joke = (
+                "Семь дней, ни одной пропущенной серии."
+                if ru
+                else "Seven days. Didn't miss an episode."
+            )
+        elif platforms >= 3:
+            title = "🌍 Мировой тур" if ru else "🌍 World tour"
+            joke = (
+                "Три площадки за неделю. Диван даже не остыл."
+                if ru
+                else "Three platforms in a week. Never left the couch."
+            )
+        elif downloads >= 2 * links:
+            title = "🔁 Приз за лучший повтор" if ru else "🔁 Best rerun"
+            joke = (
+                "Ещё разок. Теперь со звуком."
+                if ru
+                else "One more time. With the sound on."
+            )
+        elif downloads == 1:
+            title = "🍿 Короткий метр" if ru else "🍿 Best short film"
+            joke = (
+                "Титры пошли раньше, чем приготовился попкорн."
+                if ru
+                else "The credits rolled before the popcorn popped."
+            )
+        else:
+            title = "🎬 Режиссёрская версия" if ru else "🎬 Director’s cut"
+            joke = (
+                "Всё лучшее уже в чате. Осталось найти время посмотреть."
+                if ru
+                else "Saved for later. Now casting someone to play Later."
+            )
+        if ru:
+            return (
+                f"{title}\n{joke}\n\nЭтот чат за 7 дней (UTC)\n"
+                f"Скачиваний — {downloads} · Разных ссылок — {links}\n"
+                f"Активных дней — {days}/7 · Площадок — {platforms}"
+            )
+        return (
+            f"{title}\n{joke}\n\nThis chat over 7 days (UTC)\n"
+            f"Downloads · {downloads}     Unique links · {links}\n"
+            f"Active days · {days}/7     Platforms · {platforms}"
+        )
+
+    @staticmethod
     def stats_disabled(language_code: str = "ru") -> str:
         if language_code == "en":
             return "Stats are disabled for this chat."
@@ -481,23 +550,33 @@ class ChaosText:
         return "Эта команда доступна только владельцу бота."
 
     @staticmethod
-    def chaos_usage() -> str:
+    def chaos_usage(language_code: str = "ru") -> str:
+        if language_code == "en":
+            return "Use /chaos on, /chaos off or /chaos status."
         return "Использование: /chaos on|off|status"
 
     @staticmethod
-    def chaos_status(enabled: bool) -> str:
+    def chaos_status(enabled: bool, language_code: str = "ru") -> str:
+        if language_code == "en":
+            return f"Chaos mode is {'on' if enabled else 'off'} for this chat."
         if enabled:
             return "Режим хаоса включен для этого чата."
         return "Режим хаоса выключен для этого чата."
 
     @staticmethod
-    def chaos_updated(enabled: bool) -> str:
+    def chaos_updated(enabled: bool, language_code: str = "ru") -> str:
+        if language_code == "en":
+            if enabled:
+                return "Chaos mode on. The intern has the soundboard."
+            return "Chaos mode off. Back to business."
         if enabled:
             return "Режим хаоса включен. Теперь бот будет шуметь по делу."
         return "Режим хаоса выключен. Возвращаюсь к спокойному режиму."
 
     @staticmethod
-    def admin_required() -> str:
+    def admin_required(language_code: str = "ru") -> str:
+        if language_code == "en":
+            return "Only chat admins or the bot owner can switch chaos mode."
         return "Режим хаоса могут переключать только админы чата или владелец бота."
 
     @staticmethod

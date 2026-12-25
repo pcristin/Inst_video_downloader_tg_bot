@@ -430,3 +430,24 @@ async def test_permanent_provider_failure_removes_actions(monkeypatch, tmp_path)
         "This link is not supported.",
         {"reply_markup": None},
     )
+
+
+@pytest.mark.asyncio
+async def test_inaccessible_status_cannot_start_an_invisible_retry(
+    tmp_path, monkeypatch
+):
+    from telegram import InaccessibleMessage
+    from unittest.mock import AsyncMock
+
+    store = StateStore(tmp_path / "state.db")
+    _persist_failed_request(store)
+    bot = TelegramBot(state_store=store)
+    retry = AsyncMock()
+    monkeypatch.setattr(bot.request_intake, "submit_parsed_link", retry)
+    inaccessible = InaccessibleMessage.de_json(
+        {"chat": {"id": 77, "type": "private"}, "message_id": 101, "date": 0}, None
+    )
+    query = _CallbackQuery("job:retry:failed-request", inaccessible)
+    await bot.job_action_callback_handler(_CallbackUpdate(query), _Context())
+    retry.assert_not_awaited()
+    assert query.answers == [("This action is no longer available.", True)]

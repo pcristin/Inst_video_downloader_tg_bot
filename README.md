@@ -43,6 +43,9 @@ Bot:  [Sends downloaded media with caption]
 - **Automatic Media Downloads** - Supports Instagram posts, reels, TV, stories (fallback path), and share links
 - **Photo + Album Support** - Sends single photos and mixed carousel albums to Telegram
 - **One-Tap Audio** - Tap the audio button on a direct, single-video delivery to receive an MP3 while the recent result is cached
+- **Video reactions** - Turn a few seconds of a video into a silent GIF or a forward-and-back boomerang
+- **Reply to download** - Reply with `/save` to pick up a link from an earlier message or caption
+- **Chat awards** - Ask for `/recap` to see seven days of activity and a playful award for the chat
 - **Multi-Account Rotation** - High availability with account switching
 - **Bounded Instagram Workers** - Blocking Instagram downloads run in killable subprocesses, so timed-out work cannot keep a provider thread occupied
 - **Anti-Ban Protection** - Account rotation and cooldown-based recovery
@@ -201,6 +204,38 @@ make clean
    https://www.instagram.com/stories/someuser/1234567890123456789/
    ```
 3. **Bot responds** with downloaded media (video, photo, or album)
+
+### Links and chat commands
+
+Send a link directly, use `/save <link>`, or reply with `/save` to an earlier message. In a group, you can address the command to your bot with `/save@your_bot`. The person sending the command owns the download and its buttons. Links supplied after the command take precedence over the message you replied to.
+
+`/save` also reads links embedded in clickable text and media captions. Ordinary conversation only triggers downloads for visible supported URLs. Each distinct supported link counts once toward the per-message limit. Direct requests and `/save` share the same queue, rate limits and cancellation controls.
+
+| Command | What it does |
+| --- | --- |
+| `/formats` | See supported link formats for Instagram, Twitter/X and YouTube Shorts |
+| `/status` and `/cancel` | Check the queue or cancel your latest active request |
+| `/recap` | See an award such as **Best rerun** with counts for completed requests, distinct links, active days and platforms |
+| `/stats` | See the chat’s all-time stats and leaderboard |
+| `/chaos on`, `/chaos off`, `/chaos status` | Toggle or check playful replies. In groups, only admins and the bot owner can toggle them |
+| `/language en` or `/language ru` | Choose English or Russian |
+
+`/recap` counts direct requests started today and on the previous six UTC dates in this chat. It runs only when requested, uses existing records and displays no names or URLs. The owner’s `/statsmode off` setting hides both `/stats` and `/recap`.
+
+### Single-video buttons
+
+Tap a button under a directly delivered video. For clips and animations, reply to the prompt within five minutes. Only the original requester can use it.
+
+| Button | Example reply | Result |
+| --- | --- | --- |
+| 🎵 Send audio | No reply needed | An MP3 when the video is still cached |
+| ✂️ Trim video | `0:12–0:25` | A video clip of up to 60 seconds with the original audio when available |
+| 🎞 GIF | `5` | A silent loop starting at five seconds and playing for up to three seconds |
+| 🪃 Boomerang | `5-8` | The selected moment played forward and then backward in a silent loop |
+
+Both animation buttons accept a start time or a range of up to six seconds. Use seconds or `minutes:seconds`. For example, `65` and `1:05` mean the same thing. FFmpeg creates a silent H.264 MP4 at 15 fps with a longest side of at most 480 pixels. Telegram receives it as an animation via `sendAnimation`.
+
+Clips and animations reuse the cached video or recover the source after you choose a time. The audio button expires with the cache (four hours by default) and is omitted for large videos removed from local storage. Albums and inline messages do not offer these single-video actions.
 
 ## Tests
 
@@ -517,10 +552,6 @@ uv run python manage_accounts.py status
 ## Paid true inline mode
 
 Inline mode sends media into the chat where the inline result is selected. Directly pasting links into a bot chat remains free.
-
-For directly pasted links, a single delivered video has a **🎵 Audio** button when its source stays in the recent-result cache. It converts the video to MP3 and replies in the same chat. The button expires with the cache (four hours by default); send the link again if it has expired. Albums, large videos removed from local cache, and inline deliveries do not show this button.
-
-Tap **✂️ Trim video** on a directly delivered single video and reply to the bot’s prompt with a range such as `0:12–0:25`. After you choose the range, the bot uses its cached video when available or fetches the source again, then sends the segment in the same chat. Clips can be up to 60 seconds long. The prompt accepts replies from the requester for five minutes.
 
 For a single video or photo in a direct or inline message, descriptions over 1,024 characters appear under **Expand description**. Telegram opens the text in the same message without contacting the bot. The bot uses a rich message with a media block and a collapsed details block. The local Bot API supports these blocks from version 10.2.
 

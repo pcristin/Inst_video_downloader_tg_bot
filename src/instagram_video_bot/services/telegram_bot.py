@@ -10,15 +10,17 @@ import time
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TypeGuard
 
 from telegram import (
+    InaccessibleMessage,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InlineQueryResultArticle,
     InputInvoiceMessageContent,
     InputTextMessageContent,
     LabeledPrice,
+    MaybeInaccessibleMessage,
     Message,
     Update,
 )
@@ -53,7 +55,7 @@ from .instagram_health import InstagramHealthMonitor
 from .request_parser import ParsedRequestLink, RequestParser
 from .state_store import CachedMediaEntry, StateStore
 from .telegram.caption_actions import full_caption_callback
-from .telegram.clip_actions import clip_callback, handle_clip_reply
+from .telegram.clip_actions import ClipPrompt, clip_callback, handle_clip_reply
 from .telegram.command_handlers import TelegramCommandHandlers
 from .telegram.inline_actions import (
     InlineAction,
@@ -86,7 +88,11 @@ from .telegram_media_retry import (
     is_ambiguous_telegram_delivery_error,
     is_retriable_telegram_delivery_error,
 )
-from .telegram_media_sender import RejectedTelegramFileIdError, TelegramMediaSender
+from .telegram_media_sender import (
+    RejectedTelegramFileIdError,
+    TelegramMediaSender,
+    VideoOptions,
+)
 from .telegram_media_stager import TelegramMediaStager
 from .telegram_performance import (
     build_admin_performance_summary,
@@ -113,8 +119,12 @@ from .video_downloader import DownloadError, MediaItem, VideoDownloader, VideoIn
 
 logger = logging.getLogger(__name__)
 _REPLY_MARKUP_UNSET = object()
-_REPLY_MARKUP_UNSET = object()
 _INSTAGRAM_INLINE_MEDIA_CACHE_VERSION = "av3"
+
+
+def _accessible_message(message: MaybeInaccessibleMessage) -> TypeGuard[Message]:
+    """A callback may refer to a deleted status that can no longer be edited."""
+    return not isinstance(message, InaccessibleMessage)
 
 
 def _inline_media_cache_key(provider: str, normalized_url: str) -> str:
@@ -152,7 +162,7 @@ class TelegramBot:
         self._audio_action_tasks: dict[str, asyncio.Task[None]] = {}
         self._audio_conversion_semaphore = asyncio.Semaphore(2)
         self._clip_job_semaphore = asyncio.Semaphore(2)
-        self._clip_prompts = {}
+        self._clip_prompts: dict[tuple[int, int, int], ClipPrompt] = {}
         self._active_clip_requests: set[str] = set()
         self.request_contexts: dict[str, RequestContext] = {}
         self.request_intake = TelegramRequestIntake(self)
@@ -169,6 +179,12 @@ class TelegramBot:
         if await handle_clip_reply(self, update, context):
             return
         await self.request_intake.handle_message(update, context)
+
+    async def save_command(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Queue links on behalf of the command sender, including replies."""
+        await self.request_intake.handle_message(update, context, explicit_save=True)
 
     async def clip_action_callback_handler(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -221,14 +237,14 @@ class TelegramBot:
                 False,
                 self._language_for_update(update),
             )
-            await self._safe_edit_text(
-                query.message,
-                text,
-                reply_markup=None,
-            )
+            if _accessible_message(query.message):
+                await self._safe_edit_text(query.message, text, reply_markup=None)
             await query.answer(text)
             return
 
+        if not _accessible_message(query.message):
+            await query.answer("This action is no longer available.", show_alert=True)
+            return
         if row["status"] != "failed" or not bool(row["retryable"]):
             await query.answer(
                 "This request cannot be retried safely.", show_alert=True
@@ -364,15 +380,14 @@ class TelegramBot:
         )
         self._audio_action_tasks[request_id] = task
         task.add_done_callback(
-            lambda completed, rid=request_id: self._finish_audio_action_task(
-                rid, completed
-            )
+            lambda completed: self._finish_audio_action_task(request_id, completed)
         )
 
     def _finish_audio_action_task(
         self, request_id: str, task: asyncio.Task[None]
     ) -> None:
         self._audio_action_tasks.pop(request_id, None)
+        self._active_audio_requests.discard(request_id)
         if task.cancelled():
             return
         error = task.exception()
@@ -448,7 +463,6 @@ class TelegramBot:
         finally:
             if audio_path is not None:
                 audio_path.unlink(missing_ok=True)
-            self._active_audio_requests.discard(request_id)
 
     async def start_command(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -540,6 +554,11 @@ class TelegramBot:
     ) -> None:
         """Show lightweight group stats."""
         await self.command_handlers.stats_command(update, context)
+
+    async def recap_command(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        await self.command_handlers.recap_command(update, context)
 
     async def chaos_command(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -695,7 +714,7 @@ class TelegramBot:
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
         """Manage owner-controlled true-inline whitelist."""
-        if not update.message:
+        if not update.message or not update.effective_user:
             return
         if not await self._require_owner(update):
             return
@@ -1530,9 +1549,7 @@ class TelegramBot:
             self.inline_delivery_tasks[session_token] = task
         if hasattr(task, "add_done_callback"):
             task.add_done_callback(
-                lambda _task, token=session_token: self._cleanup_inline_delivery_task(
-                    token
-                )
+                lambda _task: self._cleanup_inline_delivery_task(session_token)
             )
 
     def _cleanup_inline_delivery_task(self, session_token: str) -> None:
@@ -2848,7 +2865,7 @@ class TelegramBot:
         return TelegramMediaSender.build_caption_text(title)
 
     @staticmethod
-    def _telegram_video_kwargs(media_item: MediaItem) -> dict[str, object]:
+    def _telegram_video_kwargs(media_item: MediaItem) -> VideoOptions:
         """Build optional Telegram video metadata from a media item."""
         return TelegramMediaSender.telegram_video_kwargs(media_item)
 
@@ -3019,11 +3036,15 @@ class TelegramBot:
                 update.effective_user.id,
             )
         except Exception:
-            await update.message.reply_text(ChaosText.admin_required())
+            await update.message.reply_text(
+                ChaosText.admin_required(self._language_for_update(update))
+            )
             return False
         if getattr(member, "status", "") in {"administrator", "creator"}:
             return True
-        await update.message.reply_text(ChaosText.admin_required())
+        await update.message.reply_text(
+            ChaosText.admin_required(self._language_for_update(update))
+        )
         return False
 
     @staticmethod

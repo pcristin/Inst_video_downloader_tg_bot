@@ -432,6 +432,9 @@ async def test_send_single_video_uses_send_video(tmp_path):
     clip = fake_bot.video_calls[0]["reply_markup"].inline_keyboard[0][1]
     assert clip.text == "✂️ Обрезать видео"
     assert clip.callback_data == "clip:req-1"
+    animations = fake_bot.video_calls[0]["reply_markup"].inline_keyboard[1]
+    assert [b.callback_data for b in animations] == ["gif:req-1", "boomerang:req-1"]
+    assert [b.text for b in animations] == ["🎞 GIF", "🪃 Бумеранг"]
 
 
 @pytest.mark.asyncio
@@ -2999,3 +3002,26 @@ async def test_job_executor_wires_race_account_health_to_owner(monkeypatch, tmp_
     assert alerts[0]["chat_id"] == 1001
     assert "losing-account" in alerts[0]["text"]
     assert len(fake_bot.video_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_chaos_controls_respect_english_language_preference(
+    tmp_path, monkeypatch
+):
+    bot = TelegramBot(state_store=StateStore(tmp_path / "state.db"))
+    monkeypatch.setattr(settings, "BOT_OWNER_USER_ID", None)
+    update = _FakeUpdate("/chaos")
+    bot.state_store.set_user_language(update.effective_user.id, "en")
+    context = _FakeContext(_FakeBot())
+    for arg, expected in [
+        ("status", "Chaos mode is off"),
+        ("what", "Use /chaos"),
+        ("on", "Chaos mode on"),
+        ("off", "Chaos mode off"),
+    ]:
+        context.args = [arg]
+        await bot.chaos_command(update, context)
+        assert expected in update.message.replies[-1]
+    update.effective_chat.type = "group"
+    await bot.chaos_command(update, context)
+    assert "Only chat admins" in update.message.replies[-1]

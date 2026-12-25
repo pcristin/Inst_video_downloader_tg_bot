@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -16,10 +17,10 @@ from .telegram_media_files import (
     validate_media_path,
 )
 from .telegram_media_retry import (
+    TelegramTimeouts,
     build_telegram_timeout_kwargs,
     call_telegram_with_retries,
 )
-
 
 @dataclass
 class _UploadState:
@@ -64,6 +65,7 @@ def _upload_state(bot: Any) -> _UploadState:
         setattr(loop, "_telegram_media_upload_states", states)
     key = id(bot)
     if key not in states:
+        owner: Callable[[], Any]
         try:
             owner = weakref.ref(bot, lambda _ref: states.pop(key, None))
         except TypeError:
@@ -195,7 +197,7 @@ class TelegramMediaStager:
         return str(file_id)
 
     @staticmethod
-    def _timeout_kwargs() -> dict[str, float]:
+    def _timeout_kwargs() -> TelegramTimeouts:
         return build_telegram_timeout_kwargs(
             read_timeout=settings.TELEGRAM_MEDIA_READ_TIMEOUT_SECONDS,
             write_timeout=settings.TELEGRAM_MEDIA_WRITE_TIMEOUT_SECONDS,

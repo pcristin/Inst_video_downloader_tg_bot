@@ -2089,6 +2089,28 @@ class StateStore:
             ).fetchone()["count"]
         return {"completed": completed, "failed": failed, "cache_hits": cache_hits}
 
+    def get_chat_recap(self, chat_id: int) -> dict[str, int]:
+        """Count completed direct requests for today and the preceding six UTC dates."""
+        now = _utc_now()
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
+            days=6
+        )
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS downloads,
+                       COUNT(DISTINCT normalized_url) AS links,
+                       COUNT(DISTINCT substr(created_at, 1, 10)) AS days,
+                       COUNT(DISTINCT provider) AS platforms
+                FROM request_events
+                WHERE chat_id = ? AND status = 'completed'
+                  AND request_id NOT LIKE 'inline:%'
+                  AND created_at BETWEEN ? AND ?
+                """,
+                (chat_id, start.isoformat(), now.isoformat()),
+            ).fetchone()
+        return dict(row)
+
     def get_group_stats(self, chat_id: int) -> dict[str, Any]:
         with self._lock:
             totals = self._conn.execute(

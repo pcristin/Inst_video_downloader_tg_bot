@@ -9,6 +9,8 @@ from typing import Any
 
 from telegram import InlineKeyboardMarkup, InputFile
 
+from ..telegram_media_retry import TelegramTimeouts
+
 MAX_CAPTION_LENGTH = 1024
 MAX_RICH_TEXT_LENGTH = 32768
 
@@ -40,7 +42,7 @@ def rich_media_message(
     media: str,
     description: str,
     *,
-    video_kwargs: dict[str, Any],
+    video_kwargs: Mapping[str, Any],
     language_code: str = "en",
 ) -> dict[str, Any] | None:
     """Keep the text outside InputMedia.caption. Never parse it as markup."""
@@ -72,10 +74,10 @@ async def send_rich_media(
     media_type: str,
     media: Any,
     description: str,
-    video_kwargs: dict[str, Any],
+    video_kwargs: Mapping[str, Any],
     language_code: str,
     reply_markup: InlineKeyboardMarkup | None,
-    timeout_kwargs: dict[str, float],
+    timeout_kwargs: TelegramTimeouts,
 ) -> dict[str, Any] | None:
     """Send a single staged ID, shared local path or cloud attachment."""
     data: dict[str, Any] = {

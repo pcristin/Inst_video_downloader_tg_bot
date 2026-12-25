@@ -27,3 +27,16 @@ def test_extract_supported_links_dedupes_same_normalized_url():
 
     assert len(links) == 1
     assert links[0].normalized_url == "https://x.com/user/status/1901234567890123456"
+
+
+def test_malformed_link_does_not_mask_a_later_valid_link():
+    links = RequestParser.extract_supported_links(
+        "https://[bad «https://www.instagram.com/reel/example/»", limit=1
+    )
+    assert [link.normalized_url for link in links] == [
+        "https://www.instagram.com/reel/example/"
+    ]
+
+
+def test_zero_limit_returns_no_links():
+    assert RequestParser.extract_supported_links("https://x.com/a/status/1", 0) == []

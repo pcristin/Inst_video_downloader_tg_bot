@@ -110,3 +110,10 @@ def test_nonretryable_telegram_failure_does_not_invite_retry():
     assert ChaosText.failure(details, language_code="ru") == (
         "Telegram отклонил медиа. Повтор не поможет."
     )
+
+
+def test_help_explains_actions_and_opt_in_commands_in_both_languages():
+    for language, action in [("en", "Boomerang"), ("ru", "Бумеранг")]:
+        text = ChaosText.help(True, language)
+        assert all(label in text for label in ["/recap", "/save", "GIF", action, "MP3"])
+        assert "/save" in ChaosText.start(language)

@@ -39,7 +39,7 @@ def test_application_builder_uses_local_api_urls(monkeypatch):
 
 
 def test_standard_app_routes_media_action_buttons(tmp_path, monkeypatch):
-    from telegram.ext import CallbackQueryHandler
+    from telegram.ext import CallbackQueryHandler, CommandHandler
 
     from src.instagram_video_bot.services.state_store import StateStore
     from src.instagram_video_bot.services.telegram_bot import TelegramBot
@@ -49,8 +49,19 @@ def test_standard_app_routes_media_action_buttons(tmp_path, monkeypatch):
     service = TelegramBot(state_store=StateStore(tmp_path / "state.db"))
     application, mode = telegram_wiring.build_telegram_application(service)
     assert mode == "standard"
+    for name, callback in [
+        ("save", service.save_command),
+        ("recap", service.recap_command),
+    ]:
+        assert [
+            h.callback
+            for h in application.handlers[0]
+            if isinstance(h, CommandHandler) and name in h.commands
+        ] == [callback]
     for data, expected in [
         ("clip:req-1", service.clip_action_callback_handler),
+        ("gif:req-1", service.clip_action_callback_handler),
+        ("boomerang:req-1", service.clip_action_callback_handler),
         ("caption:some_token", service.full_caption_callback_handler),
     ]:
         matches = [

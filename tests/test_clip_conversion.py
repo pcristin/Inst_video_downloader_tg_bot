@@ -7,7 +7,10 @@ import sys
 
 import pytest
 
-from src.instagram_video_bot.services.clip_conversion import convert_video_clip
+from src.instagram_video_bot.services.clip_conversion import (
+    ClipMode,
+    convert_video_clip,
+)
 
 
 @pytest.mark.skipif(
@@ -132,3 +135,128 @@ async def test_failed_process_reports_stderr_tail(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="bad stream") as exc:
         await convert_video_clip(tmp_path / "source", tmp_path / "out", 0, 1)
     assert "prefix" not in str(exc.value)
+
+
+@pytest.mark.skipif(
+    not (shutil.which("ffmpeg") and shutil.which("ffprobe")),
+    reason="FFmpeg tools unavailable",
+)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["gif", "boomerang"])
+async def test_animations_are_silent_bounded_and_loop_smoothly(tmp_path, mode):
+    source, output = tmp_path / "source.mp4", tmp_path / "animated.mp4"
+    # Increasing luma makes every frame identifiable, including both turnarounds.
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "nullsrc=s=320x640:r=15:d=4,geq=lum='20+3*N':cb=128:cr=128",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=4",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "2",
+            "-pix_fmt",
+            "yuv420p",
+            str(source),
+        ],
+        check=True,
+    )
+    await convert_video_clip(source, output, 1, 3, mode=ClipMode(mode))
+    result = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_name,width,height,pix_fmt,avg_frame_rate",
+            "-of",
+            "json",
+            str(output),
+        ]
+    )
+    assert json.loads(result)["streams"] == [
+        dict(
+            codec_name="h264",
+            width=240,
+            height=480,
+            pix_fmt="yuv420p",
+            avg_frame_rate="15/1",
+        )
+    ]
+    frames = subprocess.check_output(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(output),
+            "-vf",
+            "crop=2:2,extractplanes=y",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]
+    )[::4]
+    expected = [20 + 3 * n for n in range(15, 45)]
+    if mode == "boomerang":
+        expected += expected[-2:0:-1]
+    assert list(frames) == pytest.approx(expected, abs=2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["gif", "boomerang"])
+async def test_animation_interval_is_bounded_before_launch(tmp_path, mode, monkeypatch):
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("launched"))
+    with pytest.raises(ValueError, match="Invalid clip interval"):
+        await convert_video_clip(
+            tmp_path / "src", tmp_path / "out", 1, 8, mode=ClipMode(mode)
+        )
+
+
+@pytest.mark.skipif(
+    not (shutil.which("ffmpeg") and shutil.which("ffprobe")),
+    reason="FFmpeg tools unavailable",
+)
+@pytest.mark.asyncio
+async def test_animation_preserves_display_aspect_and_rejects_empty_output(tmp_path):
+    source = tmp_path / "anamorphic.mp4"
+    output = tmp_path / "gif.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=720x576:d=1,setsar=16/15",
+            str(source),
+        ],
+        check=True,
+    )
+    await convert_video_clip(source, output, 0, 1, mode=ClipMode.GIF)
+    dimensions = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=width,height,sample_aspect_ratio",
+            "-of",
+            "csv=p=0",
+            str(output),
+        ],
+        text=True,
+    )
+    assert dimensions.strip() == "480,360,1:1"
+    # A refetched source can be shorter than the original Telegram preview.
+    with pytest.raises(OSError, match="ffmpeg clip conversion failed"):
+        await convert_video_clip(source, output, 4, 5, mode=ClipMode.GIF)

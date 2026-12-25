@@ -1,7 +1,8 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any, TypeVar
+from datetime import timedelta
+from typing import Any, TypedDict, TypeVar
 
 from telegram.error import BadRequest, NetworkError, RetryAfter, TimedOut
 
@@ -20,14 +21,21 @@ _RESERVED_LOG_RECORD_KEYS = set(
 ) | {"message", "asctime"}
 
 
+class TelegramTimeouts(TypedDict, total=False):
+    read_timeout: float
+    write_timeout: float
+    connect_timeout: float
+    pool_timeout: float
+
+
 def build_telegram_timeout_kwargs(
     *,
     read_timeout: float | None,
     write_timeout: float | None,
     connect_timeout: float | None,
     pool_timeout: float | None,
-) -> dict[str, float]:
-    kwargs: dict[str, float] = {}
+) -> TelegramTimeouts:
+    kwargs: TelegramTimeouts = {}
     if read_timeout is not None:
         kwargs["read_timeout"] = read_timeout
     if write_timeout is not None:
@@ -95,9 +103,12 @@ def _retry_sleep_seconds(
         return generic_backoff
 
     retry_after = error.retry_after
-    if hasattr(retry_after, "total_seconds"):
-        retry_after = retry_after.total_seconds()
-    return max(generic_backoff, float(retry_after))
+    seconds = (
+        retry_after.total_seconds()
+        if isinstance(retry_after, timedelta)
+        else float(retry_after)
+    )
+    return max(generic_backoff, seconds)
 
 
 async def call_telegram_with_retries(
@@ -105,7 +116,7 @@ async def call_telegram_with_retries(
     *,
     attempts: int,
     backoff_seconds: float,
-    timeout_kwargs: dict[str, float],
+    timeout_kwargs: TelegramTimeouts,
     context: dict[str, Any] | None = None,
     retry_network_errors: bool = True,
     on_retry_after: Callable[[float], None] | None = None,
