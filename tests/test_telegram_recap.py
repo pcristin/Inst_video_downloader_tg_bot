@@ -77,18 +77,24 @@ async def test_recap_is_localized_private_and_respects_stats_setting(
     assert message.reply_text.await_args.args[0] == ChaosText.stats_disabled(language)
 
 
-@pytest.mark.parametrize("language", ["en", "ru"])
-def test_recap_award_changes_with_real_chat_activity(language):
-    titles = set()
-    for downloads, links, days, platforms in [
-        (1, 1, 1, 1),
-        (10, 2, 2, 1),
-        (7, 7, 7, 1),
-        (5, 5, 4, 3),
-        (3, 3, 2, 1),
-    ]:
-        stats = dict(downloads=downloads, links=links, days=days, platforms=platforms)
+@pytest.mark.parametrize(
+    "downloads, links, days, platforms, english, russian",
+    [
+        (1, 1, 1, 1, "🍿 Best short film", "🍿 Короткий метр"),
+        (3, 2, 2, 2, "🎬 Director’s cut", "🎬 Режиссёрская версия"),
+        (4, 2, 2, 2, "🔁 Best rerun", "🔁 Приз за лучший повтор"),
+        (10, 2, 2, 1, "🔁 Best rerun", "🔁 Приз за лучший повтор"),
+        (5, 5, 4, 3, "🌍 World tour", "🌍 Мировой тур"),
+        (6, 3, 6, 3, "🌍 World tour", "🌍 Мировой тур"),
+        (7, 7, 7, 1, "📺 Daily soap opera", "📺 Ежедневный сериал"),
+        (7, 3, 7, 3, "📺 Daily soap opera", "📺 Ежедневный сериал"),
+    ],
+)
+def test_recap_award_thresholds_and_priority(
+    downloads, links, days, platforms, english, russian
+):
+    stats = dict(downloads=downloads, links=links, days=days, platforms=platforms)
+    for language, title in (("en", english), ("ru", russian)):
         text = ChaosText.recap(stats, language)
+        assert text.splitlines()[0] == title
         assert f"{days}/7" in text
-        titles.add(text.splitlines()[0])
-    assert len(titles) == 5

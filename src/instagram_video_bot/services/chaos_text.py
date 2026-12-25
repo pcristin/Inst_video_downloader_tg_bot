@@ -90,7 +90,7 @@ class ChaosText:
                 "- /stats - stats for this chat\n"
                 "- /recap - this chat’s weekly award\n"
                 "- /language en|ru - switch language\n"
-                f"- /chaos on|off - playful replies (currently {'on' if chaos_enabled else 'off'})"
+                f"- /chaos on|off|status - playful replies (currently {'on' if chaos_enabled else 'off'})"
             )
         return (
             "Пришли ссылку на пост, рилс или историю в Instagram, пост в Twitter/X "
@@ -108,7 +108,7 @@ class ChaosText:
             "- /stats - статистика этого чата\n"
             "- /recap - награда чата за неделю\n"
             "- /language en|ru - сменить язык\n"
-            f"- /chaos on|off - режим хаоса (сейчас {'включён' if chaos_enabled else 'выключен'})"
+            f"- /chaos on|off|status - режим хаоса (сейчас {'включён' if chaos_enabled else 'выключен'})"
         )
 
     @staticmethod

@@ -79,16 +79,40 @@ async def test_save_explicit_link_takes_precedence_and_obeys_rate_limit(intake):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "parent",
+    [None, SimpleNamespace(text=None, caption=None, caption_entities=None)],
+    ids=["no-reply", "uncaptioned-media"],
+)
 async def test_missing_save_target_gets_localized_guidance_without_spending_quota(
-    intake,
+    intake, parent
 ):
     bot, update, context = intake
+    update.message.reply_to_message = parent
     bot.state_store.set_user_language(7, "ru")
     await bot.save_command(update, context)
     text = update.message.reply_text.await_args.args[0]
     assert "/save" in text and "ссылк" in text
     bot._consume_user_rate_limit.assert_not_called()
     bot.request_intake.submit_parsed_link.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["text", "caption"])
+async def test_save_handles_plain_links_when_entities_are_null(intake, field):
+    bot, update, context = intake
+    parent = SimpleNamespace(
+        text=None, caption=None, entities=None, caption_entities=None
+    )
+    url = "https://x.com/a/status/1"
+    setattr(parent, field, url)
+    update.message.reply_to_message = parent
+
+    await bot.save_command(update, context)
+
+    submit = bot.request_intake.submit_parsed_link
+    submit.assert_awaited_once()
+    assert submit.await_args.args[2].normalized_url == url
 
 
 @pytest.mark.asyncio

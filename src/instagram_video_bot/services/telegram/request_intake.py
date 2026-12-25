@@ -27,7 +27,7 @@ def _save_text(message: Message | None) -> str:
     field = "entities" if message.text else "caption_entities"
     links = [
         entity
-        for entity in getattr(message, field, ())
+        for entity in (getattr(message, field, None) or ())
         if entity.type == MessageEntity.TEXT_LINK
     ]
     if not links:

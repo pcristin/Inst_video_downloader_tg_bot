@@ -116,4 +116,5 @@ def test_help_explains_actions_and_opt_in_commands_in_both_languages():
     for language, action in [("en", "Boomerang"), ("ru", "Бумеранг")]:
         text = ChaosText.help(True, language)
         assert all(label in text for label in ["/recap", "/save", "GIF", action, "MP3"])
+        assert "/chaos on|off|status" in text
         assert "/save" in ChaosText.start(language)

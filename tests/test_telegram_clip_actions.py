@@ -506,16 +506,54 @@ async def test_ambiguous_animation_is_not_retried_and_frees_slot(flow, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_cancel_before_conversion_starts_does_not_block_next_attempt(flow):
-    bot, context, update, reply, _ = flow
+@pytest.mark.parametrize(
+    "during_conversion", [False, True], ids=["before-start", "in-flight"]
+)
+async def test_cancelled_animation_releases_slots_and_allows_retry(
+    flow, monkeypatch, during_conversion
+):
+    bot, context, update, reply, source = flow
     update.callback_query.data = "boomerang:req"
-    await bot.clip_action_callback_handler(update, context)
     reply.message.text = "2–4"
-    assert await clips.handle_clip_reply(bot, reply, context)
-    task = context.application.tasks[0]
+    bot._clip_job_semaphore = asyncio.Semaphore(1)
+    bot._audio_conversion_semaphore = asyncio.Semaphore(1)
+    context.bot.send_animation = AsyncMock()
+    converting = asyncio.Event()
+    outputs = []
+
+    async def convert(path, output, *args, **kwargs):
+        outputs.append(output)
+        output.write_bytes(b"animation")
+        if during_conversion and not converting.is_set():
+            converting.set()
+            await asyncio.Event().wait()
+
+    async def start():
+        await bot.clip_action_callback_handler(update, context)
+        assert await clips.handle_clip_reply(bot, reply, context)
+        assert "req" in bot._active_clip_requests
+        return context.application.tasks[-1]
+
+    monkeypatch.setattr(clips, "convert_video_clip", convert)
+    task = await start()
+    if during_conversion:
+        await asyncio.wait_for(converting.wait(), timeout=2)
+        assert bot._clip_job_semaphore.locked()
+        assert bot._audio_conversion_semaphore.locked()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert not bot._clip_job_semaphore.locked()
+    assert not bot._audio_conversion_semaphore.locked()
+    assert not bot._active_clip_requests
+    assert len(outputs) == int(during_conversion)
+    assert all(not path.exists() for path in outputs)
+    context.bot.send_animation.assert_not_awaited()
+
+    retry = await start()
+    await asyncio.wait_for(retry, timeout=2)
+    context.bot.send_animation.assert_awaited_once()
+    assert source.exists() and not outputs[-1].exists()
     assert not bot._active_clip_requests
 
 
