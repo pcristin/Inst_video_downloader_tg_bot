@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import datetime as dtm
 import logging
+from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol, TypedDict, Unpack
 
 from telegram import (
     InlineKeyboardButton,
@@ -38,6 +39,7 @@ from .telegram_media_files import (
     validate_media_path,
 )
 from .telegram_media_retry import (
+    TelegramTimeouts,
     build_telegram_timeout_kwargs,
     call_telegram_with_retries,
 )
@@ -47,6 +49,13 @@ logger = logging.getLogger(__name__)
 
 class RejectedTelegramFileIdError(TelegramError):
     """A cached file ID was rejected before Telegram accepted a user send."""
+
+
+class VideoOptions(TypedDict, total=False):
+    width: int
+    height: int
+    duration: dtm.timedelta
+    supports_streaming: bool
 
 
 class MediaRequestContext(Protocol):
@@ -247,6 +256,17 @@ class TelegramMediaSender:
                 )
             )
             rows.append(actions)
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        "🎞 GIF", callback_data=f"gif:{request_context.request_id}"
+                    ),
+                    InlineKeyboardButton(
+                        "🪃 Бумеранг" if russian else "🪃 Boomerang",
+                        callback_data=f"boomerang:{request_context.request_id}",
+                    ),
+                ]
+            )
         markup = InlineKeyboardMarkup(rows) if rows else None
         if media_item.telegram_file_id:
             try:
@@ -277,7 +297,7 @@ class TelegramMediaSender:
         self.validate_media_files([media_item.file_path])
 
         async def upload_local_media(
-            **timeout_kwargs: float,
+            **timeout_kwargs: Unpack[TelegramTimeouts],
         ) -> Message | dict[str, Any]:
             with media_input(
                 media_item.file_path,
@@ -320,7 +340,7 @@ class TelegramMediaSender:
         caption: RichText | None,
         media_value: Any,
         *,
-        timeout_kwargs: dict[str, float] | None = None,
+        timeout_kwargs: TelegramTimeouts | None = None,
         reply_markup: InlineKeyboardMarkup | None = None,
         full_caption: str | None = None,
     ) -> Message | dict[str, Any]:
@@ -384,7 +404,7 @@ class TelegramMediaSender:
         )
 
     @staticmethod
-    def _telegram_media_timeout_kwargs() -> dict[str, float]:
+    def _telegram_media_timeout_kwargs() -> TelegramTimeouts:
         return build_telegram_timeout_kwargs(
             read_timeout=settings.TELEGRAM_MEDIA_READ_TIMEOUT_SECONDS,
             write_timeout=settings.TELEGRAM_MEDIA_WRITE_TIMEOUT_SECONDS,
@@ -442,12 +462,14 @@ class TelegramMediaSender:
         caption: RichText | None,
         *,
         force_local_upload: bool = False,
-    ) -> list[Message]:
+    ) -> Sequence[Message]:
         uses_local_upload = force_local_upload or any(
             not media_item.telegram_file_id for media_item in media_items
         )
 
-        async def send_group(**timeout_kwargs: float) -> list[Message]:
+        async def send_group(
+            **timeout_kwargs: Unpack[TelegramTimeouts],
+        ) -> Sequence[Message]:
             return await self._send_media_group_values_once(
                 context,
                 request_context,
@@ -480,13 +502,13 @@ class TelegramMediaSender:
         caption: RichText | None,
         *,
         force_local_upload: bool = False,
-        timeout_kwargs: dict[str, float] | None = None,
-    ) -> list[Message]:
+        timeout_kwargs: TelegramTimeouts | None = None,
+    ) -> Sequence[Message]:
         timeout_kwargs = timeout_kwargs or {}
         with ExitStack() as stack:
-            media_group = []
+            media_group: list[InputMediaVideo | InputMediaPhoto] = []
             for index, media_item in enumerate(media_items):
-                media_value = (
+                media_value: str | Path | BinaryIO | None = (
                     None if force_local_upload else media_item.telegram_file_id
                 )
                 if not media_value:
@@ -634,9 +656,9 @@ class TelegramMediaSender:
         return RichText(truncated_text, entities)
 
     @staticmethod
-    def telegram_video_kwargs(media_item: MediaItem) -> dict[str, object]:
+    def telegram_video_kwargs(media_item: MediaItem) -> VideoOptions:
         """Build optional Telegram video metadata from a media item."""
-        kwargs: dict[str, object] = {}
+        kwargs: VideoOptions = {}
         if media_item.width:
             kwargs["width"] = int(media_item.width)
         if media_item.height:

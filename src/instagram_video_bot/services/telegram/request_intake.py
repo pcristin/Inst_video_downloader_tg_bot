@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from time import perf_counter
 from typing import Any
 
-from telegram import Message, Update
+from telegram import Message, MessageEntity, Update
 from telegram.ext import ContextTypes
 
 from ...config.settings import settings
@@ -19,6 +19,37 @@ from .job_actions import cancel_keyboard
 from .request_context import RequestContext
 
 
+def _save_text(message: Message | None) -> str:
+    """Expand embedded link targets only on an explicit /save, in message order."""
+    if not message:
+        return ""
+    text = message.text or message.caption or ""
+    field = "entities" if message.text else "caption_entities"
+    links = [
+        entity
+        for entity in (getattr(message, field, None) or ())
+        if entity.type == MessageEntity.TEXT_LINK
+    ]
+    if not links:
+        return text
+    # Telegram offsets count UTF-16 code units, even after an emoji. Replace
+    # the visible label so a URL-shaped label cannot queue a second target.
+    raw = text.encode("utf-16-le")
+    parts = []
+    cursor = 0
+    for link in sorted(links, key=lambda entity: entity.offset):
+        start = link.offset * 2
+        end = start + link.length * 2
+        if start < cursor or end > len(raw):
+            continue
+        parts.append(raw[cursor:start].decode("utf-16-le", errors="replace"))
+        if link.url and RequestParser.URL_PATTERN.fullmatch(link.url):
+            parts.append(link.url)
+        cursor = end
+    parts.append(raw[cursor:].decode("utf-16-le", errors="replace"))
+    return " ".join(parts)
+
+
 class TelegramRequestIntake:
     """Handle incoming text/caption messages and queue provider downloads."""
 
@@ -26,7 +57,11 @@ class TelegramRequestIntake:
         self._bot = bot
 
     async def handle_message(
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        *,
+        explicit_save: bool = False,
     ) -> None:
         """Handle incoming messages by queueing supported provider links."""
         received_monotonic = perf_counter()
@@ -49,23 +84,37 @@ class TelegramRequestIntake:
             return
 
         bot._purge_expired_cache()
-        language_code = bot._language_for_update(update)
-        message_text = message.text or getattr(message, "caption", None) or ""
+        if explicit_save:
+            message_text = _save_text(
+                message if context.args else message.reply_to_message
+            )
+        else:
+            message_text = message.text or getattr(message, "caption", None) or ""
+        limit = settings.MAX_LINKS_PER_MESSAGE
         extracted_links = RequestParser.extract_supported_links(
-            message_text,
-            limit=settings.MAX_LINKS_PER_MESSAGE,
+            message_text, limit=limit + 1
         )
         if not extracted_links:
+            if explicit_save:
+                await message.reply_text(
+                    ChaosText.save_usage(bot._language_for_update(update))
+                )
+            elif (
+                getattr(update.effective_chat, "type", None) == "private"
+                and message.text
+                and RequestParser.URL_PATTERN.fullmatch(message.text.strip())
+            ):
+                await message.reply_text(
+                    ChaosText.unsupported_link(bot._language_for_update(update))
+                )
             return
 
+        language_code = bot._language_for_update(update)
         group_settings = bot.state_store.ensure_group_settings(update.effective_chat.id)
-        raw_url_count = len(RequestParser.URL_PATTERN.findall(message_text))
-        if raw_url_count > settings.MAX_LINKS_PER_MESSAGE:
-            await message.reply_text(
-                ChaosText.too_many_links(settings.MAX_LINKS_PER_MESSAGE, language_code)
-            )
+        if len(extracted_links) > limit:
+            await message.reply_text(ChaosText.too_many_links(limit, language_code))
 
-        for parsed_link in extracted_links:
+        for parsed_link in extracted_links[:limit]:
             rate_limit = bot._consume_user_rate_limit(request_user_id, source="direct")
             if not rate_limit["allowed"]:
                 await message.reply_text(
@@ -179,9 +228,8 @@ class TelegramRequestIntake:
             bot._await_request(context, request_context, submission.job)
         )
         bot.active_request_tasks[submission.request_id] = task
-        task.add_done_callback(
-            lambda _task, rid=submission.request_id: bot._cleanup_request_task(rid)
-        )
+        request_id = submission.request_id
+        task.add_done_callback(lambda _task: bot._cleanup_request_task(request_id))
         return submission.request_id
 
     async def _cancel_submission(

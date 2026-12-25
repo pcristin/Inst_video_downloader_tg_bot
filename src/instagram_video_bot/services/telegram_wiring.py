@@ -164,12 +164,14 @@ def _register_legacy_redirect_handlers(application: Application, bot: Any) -> No
 def _register_standard_handlers(application: Application, bot: Any) -> None:
     application.add_handler(CommandHandler("start", bot.start_command))
     application.add_handler(CommandHandler("help", bot.help_command))
+    application.add_handler(CommandHandler("save", bot.save_command))
     application.add_handler(CommandHandler("language", bot.language_command))
     application.add_handler(CommandHandler("admin_help", bot.admin_help_command))
     application.add_handler(CommandHandler("status", bot.status_command))
     application.add_handler(CommandHandler("formats", bot.formats_command))
     application.add_handler(CommandHandler("cancel", bot.cancel_command))
     application.add_handler(CommandHandler("stats", bot.stats_command))
+    application.add_handler(CommandHandler("recap", bot.recap_command))
     application.add_handler(CommandHandler("chaos", bot.chaos_command))
     application.add_handler(CommandHandler("quiet", bot.quiet_command))
     application.add_handler(CommandHandler("dupes", bot.dupes_command))
@@ -220,7 +222,8 @@ def _register_standard_handlers(application: Application, bot: Any) -> None:
     )
     application.add_handler(
         CallbackQueryHandler(
-            bot.clip_action_callback_handler, pattern=r"^clip:[A-Za-z0-9_-]+$"
+            bot.clip_action_callback_handler,
+            pattern=r"^(?:clip|gif|boomerang):[A-Za-z0-9_-]+$",
         )
     )
     application.add_handler(

@@ -273,3 +273,21 @@ async def test_audio_conversion_runs_after_callback_returns(monkeypatch, tmp_pat
     await asyncio.wait_for(task, timeout=1)
     assert len(telegram.sent) == 1
     assert bot._active_audio_requests == set()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_before_audio_conversion_starts_frees_request(tmp_path):
+    store = StateStore(tmp_path / "state.db")
+    source = tmp_path / "video.mp4"
+    source.write_bytes(b"video")
+    saved_video(store, source)
+    bot = TelegramBot(state_store=store)
+    await bot.audio_action_callback_handler(
+        audio_update(AudioQuery()), audio_context(AudioBot())
+    )
+    task = bot._audio_action_tasks["req-1"]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not bot._active_audio_requests
+    assert not bot._audio_action_tasks

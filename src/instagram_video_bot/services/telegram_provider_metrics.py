@@ -2,14 +2,35 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Protocol
 
 from .download_models import ProviderExecutionMetrics
 
 
 class ProviderMetricsStateStore(Protocol):
-    def record_download_metrics(self, job_id: str, **kwargs: Any) -> None:
-        """Persist download metrics for an existing job."""
+    def record_download_metrics(
+        self,
+        job_id: str,
+        *,
+        download_duration_ms: int,
+        retry_count: int,
+        instagram_fast_status: str | None,
+        instagram_fast_duration_ms: int | None,
+        instagram_fast_budget_exhausted: bool,
+        instagram_fast_endpoint_timings_json: str | None,
+        instagram_fallback_attempted: bool,
+        instagram_account_attempts: int,
+        instagram_account_retries: int,
+        instagram_auth_failures: int,
+        instagram_success_path: str | None,
+        instagram_fallback_path: str | None,
+        instagram_metadata_reused: bool,
+        failure_class: str | None,
+        provider_extraction_ms: int | None = ...,
+        provider_download_ms: int | None = ...,
+        media_normalization_ms: int | None = ...,
+    ) -> None:
+        """Persist the fields supplied by the Telegram provider metrics adapter."""
         ...
 
 

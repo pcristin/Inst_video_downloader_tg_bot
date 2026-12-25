@@ -17,6 +17,7 @@ from src.instagram_video_bot.services.download_models import (
     VideoInfo,
 )
 from src.instagram_video_bot.services.state_store import StateStore
+from src.instagram_video_bot.services.telegram import clip_actions
 from src.instagram_video_bot.services.telegram_bot import (
     TelegramBot,
     _inline_media_cache_key,
@@ -65,12 +66,12 @@ class RecordingRequest(BaseRequest):
                     "blocks": [{"type": "video", "video": {"file_id": "returned-id"}}]
                 }
             }
-        elif endpoint == "sendVideo":
+        elif endpoint in {"sendVideo", "sendAnimation"}:
             result = {
                 "message_id": 1,
                 "date": 0,
                 "chat": {"id": 1, "type": "private"},
-                "video": {
+                "video" if endpoint == "sendVideo" else "animation": {
                     "file_id": "existing-id",
                     "file_unique_id": "unique",
                     "width": 720,
@@ -151,7 +152,8 @@ async def test_direct_video_keeps_streaming_reply_actions_and_reusable_id(
     assert json.loads(form["reply_parameters"])["message_id"] == 5
     keyboard = json.loads(form["reply_markup"])["inline_keyboard"]
     assert [[b["callback_data"] for b in row] for row in keyboard] == [
-        ["audio:id", "clip:id"]
+        ["audio:id", "clip:id"],
+        ["gif:id", "boomerang:id"],
     ]
     if source == "cloud":
         (field,) = files
@@ -164,6 +166,48 @@ async def test_direct_video_keeps_streaming_reply_actions_and_reusable_id(
         -2, URL, ["returned-id"]
     )
     request.mark_all_media_sent.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local", [False, True])
+async def test_animation_serializes_as_cloud_upload_or_shared_path(
+    delivery, tmp_path, monkeypatch, local
+):
+    transport, context = delivery
+    monkeypatch.setattr(settings, "TELEGRAM_LOCAL_MODE", local)
+    context.bot = ExtBot(
+        "123:offline",
+        request=transport,
+        get_updates_request=transport,
+        local_mode=local,
+    )
+    service = TelegramBot(StateStore(tmp_path / "state.db"))
+    source = tmp_path / "original.mp4"
+    source.write_bytes(b"source")
+    outputs = []
+
+    async def convert(path, output, start, end, *, mode):
+        assert mode == clip_actions.ClipMode.BOOMERANG
+        outputs.append(output)
+        output.write_bytes(b"silent mp4")
+
+    monkeypatch.setattr(clip_actions, "convert_video_clip", convert)
+    prompt = clip_actions.ClipPrompt(
+        "id", 10, 123, None, clip_actions.ClipMode.BOOMERANG
+    )
+    await clip_actions._deliver_clip(
+        service, context, -2, 5, prompt, source, URL, (0, 3), False
+    )
+    ((endpoint, form, files),) = transport.calls
+    assert endpoint == "sendAnimation"
+    assert form["chat_id"] == "-2"
+    assert json.loads(form["reply_parameters"])["message_id"] == 5
+    if local:
+        assert form["animation"] == outputs[0].as_uri()
+        assert not files
+    else:
+        assert files["animation"][1] == b"silent mp4"
+    assert source.exists() and not outputs[0].exists()
 
 
 @pytest.mark.asyncio

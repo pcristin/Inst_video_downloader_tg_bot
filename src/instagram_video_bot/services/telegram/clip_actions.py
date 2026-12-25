@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeGuard
 
 from telegram import ForceReply, Update
 from telegram.error import TelegramError
@@ -20,7 +20,7 @@ from telegram.helpers import mention_html
 
 from ...config.settings import settings
 from ..chaos_text import ChaosText
-from ..clip_conversion import MAX_CLIP_SECONDS, convert_video_clip
+from ..clip_conversion import ClipMode, convert_video_clip
 from ..download_models import VideoDownloadError
 from ..media_metadata import probe_video_metadata
 from ..request_parser import RequestParser
@@ -37,6 +37,7 @@ PROMPT_TTL_SECONDS = 300
 MAX_PENDING_PROMPTS = 1024
 _TIMESTAMP = r"(?:[0-9]{1,5}:[0-5][0-9]|[0-9]{1,6})"
 _RANGE = re.compile(rf"({_TIMESTAMP})\s*[-–—]\s*({_TIMESTAMP})")
+DEFAULT_ANIMATION_SECONDS = 3
 
 
 @dataclass(frozen=True)
@@ -45,19 +46,32 @@ class ClipPrompt:
     duration: float
     expires: float
     file_id: str | None
+    mode: ClipMode
 
 
-def parse_clip_range(text: str) -> tuple[int, int] | None:
-    match = _RANGE.fullmatch(text.strip())
-    if not match:
+def _seconds(timestamp: str) -> int:
+    minutes, sep, value = timestamp.rpartition(":")
+    return int(value) + (60 * int(minutes) if sep else 0)
+
+
+def parse_clip_range(
+    text: str, mode: ClipMode = ClipMode.CLIP, duration: float | None = None
+) -> tuple[int, int] | None:
+    text = text.strip()
+    if match := _RANGE.fullmatch(text):
+        start, end = map(_seconds, match.groups())
+    elif (
+        mode != ClipMode.CLIP
+        and duration is not None
+        and re.fullmatch(_TIMESTAMP, text)
+    ):
+        start = _seconds(text)
+        end = min(start + DEFAULT_ANIMATION_SECONDS, int(duration))
+    else:
         return None
-
-    def seconds(timestamp: str) -> int:
-        minutes, sep, value = timestamp.rpartition(":")
-        return int(value) + (60 * int(minutes) if sep else 0)
-
-    start, end = map(seconds, match.groups())
-    return (start, end) if 0 < end - start <= MAX_CLIP_SECONDS else None
+    if duration is not None and end > duration:
+        return None
+    return (start, end) if 0 < end - start <= mode.max_seconds else None
 
 
 def _expired(ru: bool) -> str:
@@ -89,11 +103,16 @@ async def clip_callback(
         and query.from_user
         and chat
         and isinstance(query.data, str)
-        and query.data.startswith("clip:")
     ):
         return
+    action, _, request_id = query.data.partition(":")
+    if not request_id:
+        return
+    try:
+        mode = ClipMode(action)
+    except ValueError:
+        return
     ru = bot._language_for_update(update) == "ru"
-    request_id = query.data.removeprefix("clip:")
     row = bot.state_store.get_request_for_action(request_id)
     if not row or row["status"] != "completed" or request_id.startswith("inline:"):
         await query.answer(_expired(ru), show_alert=True)
@@ -148,7 +167,7 @@ async def clip_callback(
             ),
         )
         return
-    text = _range_prompt(duration, ru)
+    text = _range_prompt(duration, ru, mode)
     if getattr(chat, "type", None) in {"group", "supergroup"}:
         mention = mention_html(query.from_user.id, query.from_user.first_name)
         text = f"{mention}, {text}"
@@ -164,24 +183,50 @@ async def clip_callback(
             duration,
             time.monotonic() + PROMPT_TTL_SECONDS,
             file_id,
+            mode,
         ),
     )
 
 
-def _range_prompt(duration: float, ru: bool) -> str:
+def _range_prompt(duration: float, ru: bool, mode: ClipMode) -> str:
     def stamp(seconds: int) -> str:
         return f"{seconds // 60}:{seconds % 60:02d}"
 
     length = int(duration)
+    maximum = stamp(min(mode.max_seconds, length))
+    if mode != ClipMode.CLIP:
+        seconds = min(DEFAULT_ANIMATION_SECONDS, length)
+        start = 5 if length >= 5 + seconds else 0
+        example = f"{stamp(start)}–{stamp(start + seconds)}"
+        if ru:
+            title = (
+                "🪃 Бумеранг — вперёд и назад без звука."
+                if mode == ClipMode.BOOMERANG
+                else "🎞 GIF — по кругу без звука."
+            )
+            return (
+                f"{title} Видео длится {stamp(length)}.\n"
+                f"Ответь временем начала, например {stamp(start)} (до {seconds} сек.), "
+                f"или укажи интервал {example}. Длина фрагмента — до {maximum}."
+            )
+        title = (
+            "🪃 Boomerang plays forward and back without sound."
+            if mode == ClipMode.BOOMERANG
+            else "🎞 GIF loops without sound."
+        )
+        return (
+            f"{title} The video is {stamp(length)} long.\n"
+            f"Reply with a start time like {stamp(start)} for up to {seconds}s, "
+            f"or a range like {example}. The segment can be up to {maximum} long."
+        )
     start, end = (12, 25) if length >= 25 else (0, min(length, 10))
     example = f"{stamp(start)}–{stamp(end)}"
-    maximum = stamp(min(MAX_CLIP_SECONDS, length))
     if ru:
         return f"Какой фрагмент оставить? Ответьте, например, {example}. Длина видео — {stamp(length)}, максимум для фрагмента — {maximum}."
     return f"Which part should I keep? Reply with a range like {example}. Video length: {stamp(length)}. Maximum clip length: {maximum}."
 
 
-def _valid_duration(duration: object) -> bool:
+def _valid_duration(duration: object) -> TypeGuard[float]:
     return (
         isinstance(duration, (float, int)) and math.isfinite(duration) and duration > 0
     )
@@ -211,7 +256,8 @@ async def handle_clip_reply(
     msg = getattr(update, "message", None)
     parent = getattr(msg, "reply_to_message", None)
     if (
-        not parent
+        msg is None
+        or not parent
         or not getattr(msg, "text", None)
         or not update.effective_chat
         or not update.effective_user
@@ -226,6 +272,12 @@ async def handle_clip_reply(
     del bot._clip_prompts[key]
     language = bot._language_for_update(update)
     ru = language == "ru"
+
+    async def reply(text: str) -> None:
+        await context.bot.send_message(
+            chat_id=chat_id, reply_to_message_id=msg.message_id, text=text
+        )
+
     row = bot.state_store.get_request_for_action(prompt.request_id)
     if (
         prompt.expires <= time.monotonic()
@@ -234,47 +286,49 @@ async def handle_clip_reply(
         or row["chat_id"] != chat_id
         or row["user_id"] != user_id
     ):
-        await context.bot.send_message(
-            chat_id=chat_id, text=_expired(ru), reply_to_message_id=msg.message_id
-        )
+        await reply(_expired(ru))
         return True
-    interval = parse_clip_range(msg.text)
-    if interval is None or interval[1] > prompt.duration:
-        text = _range_prompt(prompt.duration, ru)
+    interval = parse_clip_range(msg.text, prompt.mode, prompt.duration)
+    if interval is None:
+        hint = (
+            "Проверь начало и длину фрагмента."
+            if ru
+            else "Check the start time and length."
+        )
+        text = hint + "\n" + _range_prompt(prompt.duration, ru, prompt.mode)
         await _send_prompt(bot, context, chat_id, user_id, msg.message_id, text, prompt)
         return True
     if prompt.request_id in bot._active_clip_requests:
-        text = "Клип уже готовится." if ru else "A clip is already being prepared."
-    else:
-        limit = bot._consume_user_rate_limit(user_id, source="clip")
-        if limit["allowed"]:
-            item = _cached_video(bot, row)
-            if item is None and prompt.file_id is None:
-                await context.bot.send_message(
-                    chat_id=chat_id,
-                    reply_to_message_id=msg.message_id,
-                    text=_expired(ru),
-                )
-                return True
-            bot._active_clip_requests.add(prompt.request_id)
-            context.application.create_task(
-                _deliver_clip(
-                    bot,
-                    context,
-                    chat_id,
-                    msg.message_id,
-                    prompt.request_id,
-                    Path(item["file_path"]) if item else None,
-                    prompt.file_id,
-                    row["job_normalized_url"],
-                    interval,
-                    ru,
-                )
-            )
-            return True
-        text = ChaosText.rate_limited(limit["retry_after_seconds"], language)
-    await context.bot.send_message(
-        chat_id=chat_id, reply_to_message_id=msg.message_id, text=text
+        await reply(
+            "Клип уже готовится." if ru else "A clip is already being prepared."
+        )
+        return True
+    item = _cached_video(bot, row)
+    if item is None and not prompt.file_id:
+        await reply(_expired(ru))
+        return True
+    limit = bot._consume_user_rate_limit(user_id, source=prompt.mode.value)
+    if not limit["allowed"]:
+        await reply(ChaosText.rate_limited(limit["retry_after_seconds"], language))
+        return True
+
+    task = context.application.create_task(
+        _deliver_clip(
+            bot,
+            context,
+            chat_id,
+            msg.message_id,
+            prompt,
+            Path(item["file_path"]) if item else None,
+            row["job_normalized_url"],
+            interval,
+            ru,
+        )
+    )
+    # Cancellation can happen before the coroutine has entered its try block.
+    bot._active_clip_requests.add(prompt.request_id)
+    task.add_done_callback(
+        lambda _: bot._active_clip_requests.discard(prompt.request_id)
     )
     return True
 
@@ -302,18 +356,17 @@ async def _recover_source(
 
 
 async def _deliver_clip(
-    bot, context, chat_id, message_id, request_id, source, file_id, url, interval, ru
+    bot, context, chat_id, message_id, prompt: ClipPrompt, source, url, interval, ru
 ):
+    request_id = prompt.request_id
+    animation = prompt.mode != ClipMode.CLIP
+    sending_media = False
     try:
         if source is None or not source.is_file() or bot._clip_job_semaphore.locked():
             await context.bot.send_message(
                 chat_id=chat_id,
                 reply_to_message_id=message_id,
-                text=(
-                    "Готовлю видео для обрезки…"
-                    if ru
-                    else "Preparing the video for trimming…"
-                ),
+                text=("Готовлю видео…" if ru else "Preparing the video…"),
             )
         async with bot._clip_job_semaphore:
             with tempfile.TemporaryDirectory(
@@ -321,11 +374,13 @@ async def _deliver_clip(
             ) as directory:
                 if source is None or not source.is_file():
                     source = await _recover_source(
-                        context.bot, file_id, url, Path(directory) / "source"
+                        context.bot, prompt.file_id, url, Path(directory) / "source"
                     )
                 output = Path(directory) / "clip.mp4"
                 async with bot._audio_conversion_semaphore:
-                    await convert_video_clip(source, output, *interval)
+                    await convert_video_clip(
+                        source, output, *interval, mode=prompt.mode
+                    )
                 with media_input(
                     output,
                     local_mode=settings.TELEGRAM_LOCAL_MODE,
@@ -333,17 +388,22 @@ async def _deliver_clip(
                         settings.TELEGRAM_LOCAL_MODE, settings.TELEGRAM_MAX_UPLOAD_BYTES
                     ),
                     shared_root=settings.TEMP_DIR,
-                ) as video:
-                    await context.bot.send_video(
+                ) as media:
+                    options = dict(
                         chat_id=chat_id,
-                        video=video,
-                        **bot.media_sender._telegram_media_timeout_kwargs(),
-                        supports_streaming=True,
                         reply_to_message_id=message_id,
+                        **bot.media_sender._telegram_media_timeout_kwargs(),
                     )
+                    sending_media = True
+                    if animation:
+                        await context.bot.send_animation(animation=media, **options)
+                    else:
+                        await context.bot.send_video(
+                            video=media, supports_streaming=True, **options
+                        )
     except (OSError, TelegramError, VideoDownloadError) as error:
         logger.warning("Clip failed for request %s: %s", request_id, error)
-        if is_ambiguous_telegram_delivery_error(error):
+        if sending_media and is_ambiguous_telegram_delivery_error(error):
             text = (
                 "Проверьте чат перед повторной отправкой клипа."
                 if ru
@@ -363,5 +423,3 @@ async def _deliver_clip(
             logger.warning(
                 "Clip error message failed for request %s: %s", request_id, send_error
             )
-    finally:
-        bot._active_clip_requests.discard(request_id)

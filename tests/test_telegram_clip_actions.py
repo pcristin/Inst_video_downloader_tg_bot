@@ -68,7 +68,8 @@ async def test_range_and_delivery(flow, monkeypatch):
     bot, context, update, reply, source = flow
     outputs = []
 
-    async def convert(input_path, output, start, end):
+    async def convert(input_path, output, start, end, *, mode):
+        assert mode == clips.ClipMode.CLIP
         assert (input_path, start, end) == (source, 5, 15)
         outputs.append(output)
         output.write_bytes(b"clip")
@@ -156,7 +157,7 @@ async def test_conversion_failure_cleans_files_and_allows_retry(flow, monkeypatc
     bot, context, update, reply, _ = flow
     outputs = []
 
-    async def fail(source, output, *args):
+    async def fail(source, output, *args, **kwargs):
         output.write_bytes(b"partial")
         outputs.append(output)
         raise OSError("conversion failed")
@@ -261,7 +262,8 @@ async def test_trim_delivered_video_without_cache(
     )
     monkeypatch.setattr(clips.VideoDownloader, "download_video", fetch_provider)
 
-    async def convert(path, output, start, end):
+    async def convert(path, output, start, end, *, mode):
+        assert mode == clips.ClipMode.CLIP
         assert bot._audio_conversion_semaphore.locked()
         assert bot._clip_job_semaphore.locked()
         assert path.read_bytes() == (b"provider" if local else b"telegram")
@@ -387,3 +389,216 @@ async def test_uncached_source_produces_playable_clip(flow, monkeypatch, tmp_pat
     await context.application.tasks[0]
     context.bot.send_video.assert_awaited_once()
     assert len(recovered_paths) == 1 and not recovered_paths[0].exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode,language,label", [("gif", "en", "GIF"), ("boomerang", "ru", "Бумеранг")]
+)
+async def test_animation_prompt_retries_and_delivers(
+    flow, monkeypatch, mode, language, label
+):
+    bot, context, update, reply, source = flow
+    update.callback_query.data = f"{mode}:req"
+    update.effective_user.language_code = language
+    outputs = []
+
+    async def convert(path, output, start, end, *, mode):
+        assert path == source
+        assert (start, end) == (5, 8)
+        assert mode.value == update.callback_query.data.split(":")[0]
+        output.write_bytes(b"animation")
+        outputs.append(output)
+
+    async def send_animation(**kwargs):
+        assert kwargs["reply_to_message_id"] == 101
+        assert kwargs["chat_id"] == 7
+        assert kwargs["animation"].read() == b"animation"
+
+    monkeypatch.setattr(clips, "convert_video_clip", convert)
+    monkeypatch.setattr(clips.settings, "TELEGRAM_LOCAL_MODE", False)
+    context.bot.send_animation = AsyncMock(side_effect=send_animation)
+    rate = Mock(return_value={"allowed": True})
+    monkeypatch.setattr(bot, "_consume_user_rate_limit", rate)
+    await bot.clip_action_callback_handler(update, context)
+    prompt = context.bot.send_message.await_args.kwargs
+    assert label in prompt["text"] and "0:06" in prompt["text"]
+    assert prompt["reply_markup"].selective
+    # The initial reply covers ten seconds. Keep the mode on a shorter retry.
+    assert await clips.handle_clip_reply(bot, reply, context)
+    assert label in context.bot.send_message.await_args.kwargs["text"]
+    assert not context.application.tasks
+    rate.assert_not_called()
+    reply.message.text = "0:05"
+    await bot.handle_message(reply, context)
+    await context.application.tasks[0]
+    rate.assert_called_once_with(3, source=mode)
+    context.bot.send_animation.assert_awaited_once()
+    context.bot.send_video.assert_not_awaited()
+    assert not outputs[0].exists() and source.exists()
+    assert not bot._active_clip_requests
+
+
+@pytest.mark.asyncio
+async def test_animation_rejects_another_requester(flow):
+    bot, context, update, _, _ = flow
+    update.callback_query.data = "gif:req"
+    update.callback_query.from_user.id = 9
+    await bot.clip_action_callback_handler(update, context)
+    assert update.callback_query.answer.await_args.kwargs["show_alert"]
+    assert not bot._clip_prompts
+    context.bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_animation_cannot_race_trim_for_same_request(flow, monkeypatch):
+    bot, context, update, reply, _ = flow
+    update.callback_query.data = "boomerang:req"
+    await bot.clip_action_callback_handler(update, context)
+    bot._active_clip_requests.add("req")
+    reply.message.text = "42-45"
+    rate = Mock()
+    monkeypatch.setattr(bot, "_consume_user_rate_limit", rate)
+    assert await clips.handle_clip_reply(bot, reply, context)
+    assert "already" in context.bot.send_message.await_args.kwargs["text"]
+    rate.assert_not_called()
+    assert not context.application.tasks
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("0", (0, 3)),
+        ("44", (44, 45)),
+        ("39—45", (39, 45)),
+        ("0:45", None),
+        ("39–46", None),
+        ("0:60", None),
+        ("", None),
+    ],
+)
+def test_animation_accepts_only_bounded_ranges_and_start_times(text, expected):
+    assert clips.parse_clip_range(text, clips.ClipMode.GIF, 45) == expected
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_animation_is_not_retried_and_frees_slot(flow, monkeypatch):
+    from telegram.error import TimedOut
+
+    bot, context, update, reply, _ = flow
+    update.callback_query.data = "gif:req"
+    await bot.clip_action_callback_handler(update, context)
+    outputs = []
+
+    async def convert(path, output, *args, **kwargs):
+        output.write_bytes(b"silent mp4")
+        outputs.append(output)
+
+    context.bot.send_animation = AsyncMock(side_effect=TimedOut("response lost"))
+    monkeypatch.setattr(clips, "convert_video_clip", convert)
+    reply.message.text = "5"
+    assert await clips.handle_clip_reply(bot, reply, context)
+    await context.application.tasks[0]
+    context.bot.send_animation.assert_awaited_once()
+    context.bot.send_video.assert_not_awaited()
+    assert "Check the chat" in context.bot.send_message.await_args.kwargs["text"]
+    assert not bot._active_clip_requests and not outputs[0].exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "during_conversion", [False, True], ids=["before-start", "in-flight"]
+)
+async def test_cancelled_animation_releases_slots_and_allows_retry(
+    flow, monkeypatch, during_conversion
+):
+    bot, context, update, reply, source = flow
+    update.callback_query.data = "boomerang:req"
+    reply.message.text = "2–4"
+    bot._clip_job_semaphore = asyncio.Semaphore(1)
+    bot._audio_conversion_semaphore = asyncio.Semaphore(1)
+    context.bot.send_animation = AsyncMock()
+    converting = asyncio.Event()
+    outputs = []
+
+    async def convert(path, output, *args, **kwargs):
+        outputs.append(output)
+        output.write_bytes(b"animation")
+        if during_conversion and not converting.is_set():
+            converting.set()
+            await asyncio.Event().wait()
+
+    async def start():
+        await bot.clip_action_callback_handler(update, context)
+        assert await clips.handle_clip_reply(bot, reply, context)
+        assert "req" in bot._active_clip_requests
+        return context.application.tasks[-1]
+
+    monkeypatch.setattr(clips, "convert_video_clip", convert)
+    task = await start()
+    if during_conversion:
+        await asyncio.wait_for(converting.wait(), timeout=2)
+        assert bot._clip_job_semaphore.locked()
+        assert bot._audio_conversion_semaphore.locked()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not bot._clip_job_semaphore.locked()
+    assert not bot._audio_conversion_semaphore.locked()
+    assert not bot._active_clip_requests
+    assert len(outputs) == int(during_conversion)
+    assert all(not path.exists() for path in outputs)
+    context.bot.send_animation.assert_not_awaited()
+
+    retry = await start()
+    await asyncio.wait_for(retry, timeout=2)
+    context.bot.send_animation.assert_awaited_once()
+    assert source.exists() and not outputs[-1].exists()
+    assert not bot._active_clip_requests
+
+
+@pytest.mark.asyncio
+async def test_expired_source_without_telegram_id_does_not_use_quota(flow, monkeypatch):
+    bot, context, update, reply, source = flow
+    rate = Mock(return_value={"allowed": True})
+    monkeypatch.setattr(bot, "_consume_user_rate_limit", rate)
+    await bot.clip_action_callback_handler(update, context)
+    source.unlink()
+    assert await clips.handle_clip_reply(bot, reply, context)
+    rate.assert_not_called()
+    assert not context.application.tasks
+
+
+@pytest.mark.asyncio
+async def test_animation_uses_recovered_source_after_cache_expiry(flow, monkeypatch):
+    bot, context, update, reply, source = flow
+    update.callback_query.message.video = SimpleNamespace(
+        file_id="delivered", duration=45
+    )
+    update.callback_query.data = "gif:req"
+    await bot.clip_action_callback_handler(update, context)
+    source.unlink()
+    recovered = []
+
+    async def download(path):
+        path.write_bytes(b"original")
+        recovered.append(path)
+        return path
+
+    async def convert(path, output, start, end, *, mode):
+        assert path.read_bytes() == b"original"
+        assert (start, end, mode) == (10, 14, clips.ClipMode.GIF)
+        output.write_bytes(b"gif")
+
+    monkeypatch.setattr(clips.settings, "TELEGRAM_LOCAL_MODE", False)
+    monkeypatch.setattr(clips, "convert_video_clip", convert)
+    context.bot.get_file = AsyncMock(
+        return_value=SimpleNamespace(download_to_drive=download)
+    )
+    context.bot.send_animation = AsyncMock()
+    reply.message.text = "10-14"
+    assert await clips.handle_clip_reply(bot, reply, context)
+    await context.application.tasks[0]
+    context.bot.get_file.assert_awaited_once_with("delivered")
+    context.bot.send_animation.assert_awaited_once()
+    assert not recovered[0].exists()
